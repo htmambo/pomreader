@@ -5,6 +5,9 @@
 
 ## Active Tasks
 
+- [Angular 22.3 编译标志提前开启（strictUnknownElements / strictNgTemplateTypes）](Active/ANGULAR_STRICT_TEMPLATE_FLAGS_PLAN.md) — ✅ Completed 2026-11-29：两标志 v22.3 起可选、v23 计划默认开启，提前开启清零存量模板类型问题。**阳性对照已验证标志真实生效**（注入未知元素/`<ng-template>` 未知属性绑定分别报 NG8001/NG8002）——`strictNgTemplateTypes` 覆盖面为 0（项目零 `<ng-template>` 用量），`<webview>` 由 `NO_ERRORS_SCHEMA` 豁免。改动仅 `tsconfig.json` 2 行，`src/` 零修改。遗留：`NO_ERRORS_SCHEMA` 宽泛豁免使该组件模板不受两标志保护（已登记为独立技术债）
+- [ESLint 10 升级](Active/ESLINT_10_UPGRADE_PLAN.md) — ⏳ Pending：升级本身无 peer 阻碍（`typescript-eslint@8.74.0` / `angular-eslint@22.8.0` 均支持 eslint ^10），真正阻塞是 `eslint:recommended` 新增两条规则命中 **12 处真实问题**（`preserve-caught-error` **7 处** / `no-useless-assignment` **5 处**，精确清单见文档）。已预检排除 Electron IPC 序列化 `Error.cause` 的风险（3 处原始错误均为原生 Error、handler 层只取 `.message` 不穿 IPC、渲染端零消费 `.cause`）。策略：**先修代码（行为等价）后升版本**，使二者可独立回退
+- [TypeScript 7 升级评估（阻塞中 · 监控项）](Active/TYPESCRIPT_7_FOLLOWUPS.md) — ⏸️ Blocked：TS 7.0.2 被 `@angular/compiler-cli@22.3.0` 的 peer `>=6.0 <6.1` 硬阻塞，且 `@typescript-eslint/parser@8.74.0` 的 peer `>=4.8.4 <6.1.0` 构成**第二条独立阻塞**（两条须同时解除）。预计随 Angular 23.0（官方排期 ~2027-06）解锁。**当前无可执行内容，故降级为监控项**（沿用 `Active/` 既有 `_FOLLOWUPS.md` 形态），解锁后转独立 task
 - [性能优化第三轮 — 后续跟进项](Active/PERFORMANCE_ROUND3_FOLLOWUPS.md) — 2026-11-22 终验外部评审（APPROVED）转出的 4 项待办：F-1 应用内存打点（新增第二个隐藏 BrowserWindow）/ F-2 超大目录（>3000 章）虚拟滚动方案重评 / F-3 真实环境数据闭环（冷启动耗时、webview 存活、CF 端到端、3000 章目录计时）/ F-4 F10 超时行为变更的用户反馈跟踪
 - [工程基线后续优化项](Active/ENGINEERING_BASELINE_FOLLOWUPS.md) — 2026-11-12 规范债收口任务外部审查确认为真实但超出范围的 3 项预存技术债：S-1 Sass `@import`→`@use` 迁移 / S-2 CSS 资源路径改相对路径 / S-3 CI lint 与 Playwright 安装并行化，各附触发条件与「本次不做」理由
 - [书源 JSON 规则化 — 二期及后续跟进项](Active/BOOKSOURCE_JSON_RULES_FOLLOWUPS.md) — 跟踪主方案（[2026-09-29 书源 JSON 规则化改造方案 v2.1](../Architecture/2026-09-29-BOOKSOURCE-JSON-RULES-PLAN.md)）v1 明确不做的 17 项（T-1..T-17，表达力扩展 / 引擎运行时 / 生态工具 / 机制验证），含触发条件与激活规则
