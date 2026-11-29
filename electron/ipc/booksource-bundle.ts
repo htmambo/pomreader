@@ -75,7 +75,9 @@ export function inspectBundleSource(fileName: string, content: string): { uuid: 
   try {
     doc = JSON.parse(content);
   } catch (err) {
-    throw new Error(`content JSON 解析失败（${safe}）: ${(err as Error).message}`);
+    throw new Error(`content JSON 解析失败（${safe}）: ${(err as Error).message}`, {
+      cause: err,
+    });
   }
   if (typeof doc !== 'object' || doc === null) {
     throw new Error(`content 不是 JSON 对象（${safe}）`);
@@ -101,7 +103,7 @@ export function parseBundle(text: string): BookSourceBundle {
   try {
     raw = JSON.parse(text);
   } catch (err) {
-    throw new Error(`bundle JSON 解析失败: ${(err as Error).message}`);
+    throw new Error(`bundle JSON 解析失败: ${(err as Error).message}`, { cause: err });
   }
   if (typeof raw !== 'object' || raw === null) {
     throw new Error('bundle 不是 JSON 对象');

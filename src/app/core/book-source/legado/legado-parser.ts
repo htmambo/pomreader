@@ -42,7 +42,7 @@ export async function fetchAndParseLegadoUrl(url: string): Promise<LegadoSource[
   try {
     resp = await fetch(u, { method: 'GET' });
   } catch (e) {
-    throw new Error(`拉订阅源失败：${(e as Error).message ?? e}`);
+    throw new Error(`拉订阅源失败：${(e as Error).message ?? e}`, { cause: e });
   }
   if (!resp.ok) throw new Error(`订阅源 HTTP ${resp.status}`);
   const text = await resp.text();

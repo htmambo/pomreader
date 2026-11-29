@@ -117,7 +117,7 @@ function createWindow(userData: string): void {
     }
   })();
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    let allowed = false;
+    let allowed: boolean;
     try {
       allowed = devOrigin ? new URL(url).origin === devOrigin : url.startsWith('file://');
     } catch {
@@ -165,7 +165,7 @@ app.whenReady().then(() => {
   })();
   protocol.handle('pom-local', (request) => {
     const abs = path.resolve(decodeURIComponent(request.url.slice('pom-local://'.length)));
-    let real = abs;
+    let real: string;
     try {
       real = fs.realpathSync(abs);
     } catch {

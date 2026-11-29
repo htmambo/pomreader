@@ -219,7 +219,7 @@ function normalizeWatermarkText(t: string): string {
  */
 export function looksObfuscated(text: string, pageUrl: string): boolean {
   if (text.length < 100) return true;
-  let host = '';
+  let host: string;
   try {
     host = new URL(pageUrl).hostname.replace(/^www\./, '');
   } catch {

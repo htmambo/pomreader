@@ -248,7 +248,7 @@ export function registerAutoImport(
       // 解析失败同样回退正常下载流程（内存字节直接写用户所选位置）
       const reason = (e as Error).message;
       const saved = await fallbackSaveDialog(rawName, null, result.bytes);
-      throw new Error(saved ? `${reason}，原始文件已保存到：${saved}` : reason);
+      throw new Error(saved ? `${reason}，原始文件已保存到：${saved}` : reason, { cause: e });
     }
   });
 

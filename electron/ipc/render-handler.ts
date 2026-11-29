@@ -179,7 +179,7 @@ async function renderOnce(
   for (let i = 0; i < MAX_POLLS; i++) {
     await sleep(POLL_INTERVAL_MS);
     if (win.isDestroyed()) break;
-    let text = '';
+    let text: string;
     try {
       text = (await win.webContents.executeJavaScript(EXTRACT_SCRIPT)) as string;
     } catch {

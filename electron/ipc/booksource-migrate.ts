@@ -870,7 +870,7 @@ function deleteMarkers(dir: string, fileName: string): void {
 export function readMigrationReportOnce(userData: string): MigrationReport | null {
   const p = path.join(userData, REPORT_FILE);
   if (!fs.existsSync(p)) return null;
-  let report: MigrationReport | null = null;
+  let report: MigrationReport | null;
   try {
     report = JSON.parse(fs.readFileSync(p, 'utf-8')) as MigrationReport;
   } catch {

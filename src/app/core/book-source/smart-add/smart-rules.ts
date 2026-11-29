@@ -170,7 +170,7 @@ function compile(pattern: string, flags: string): RegExp {
   try {
     return new RegExp(pattern, flags);
   } catch (e) {
-    throw new Error(`正则无效：${(e as Error).message}`);
+    throw new Error(`正则无效：${(e as Error).message}`, { cause: e });
   }
 }
 
@@ -214,7 +214,7 @@ function queryFirst(pattern: string, html: string): Element | null {
   try {
     return doc.querySelector(ruleSelector(pattern));
   } catch (e) {
-    throw new Error(`选择器无效：${(e as Error).message}`);
+    throw new Error(`选择器无效：${(e as Error).message}`, { cause: e });
   }
 }
 
@@ -311,7 +311,7 @@ function extractItemContextsCss(
   try {
     els = Array.from(doc.querySelectorAll(selector));
   } catch (e) {
-    throw new Error(`选择器无效：${(e as Error).message}`);
+    throw new Error(`选择器无效：${(e as Error).message}`, { cause: e });
   }
   const byUrl = new Map<string, MatchedItemWithContext>();
   for (const el of els) {
