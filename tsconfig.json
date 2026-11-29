@@ -25,6 +25,10 @@
     "enableI18nLegacyMessageIdFormat": false,
     "strictInjectionParameters": true,
     "strictInputAccessModifiers": true,
-    "strictTemplates": true
+    "strictTemplates": true,
+    /* v23 计划默认开启的模板严格性标志（v22.3 起为可选），提前开启以清零存量问题。
+       删除前需确认 Angular 23 已默认开启，否则等于主动放弃这层检查。 */
+    "strictUnknownElements": true,
+    "strictNgTemplateTypes": true
   }
 }
