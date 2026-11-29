@@ -5,8 +5,6 @@
 
 ## Active Tasks
 
-- [Angular 22.3 编译标志提前开启（strictUnknownElements / strictNgTemplateTypes）](Active/ANGULAR_STRICT_TEMPLATE_FLAGS_PLAN.md) — ✅ Completed 2026-11-29：两标志 v22.3 起可选、v23 计划默认开启，提前开启清零存量模板类型问题。**阳性对照已验证标志真实生效**（注入未知元素/`<ng-template>` 未知属性绑定分别报 NG8001/NG8002）——`strictNgTemplateTypes` 覆盖面为 0（项目零 `<ng-template>` 用量），`<webview>` 由 `NO_ERRORS_SCHEMA` 豁免。改动仅 `tsconfig.json` 2 行，`src/` 零修改。遗留：`NO_ERRORS_SCHEMA` 宽泛豁免使该组件模板不受两标志保护（已登记为独立技术债）
-- [ESLint 10 升级](Active/ESLINT_10_UPGRADE_PLAN.md) — ⏳ Pending：升级本身无 peer 阻碍（`typescript-eslint@8.74.0` / `angular-eslint@22.8.0` 均支持 eslint ^10），真正阻塞是 `eslint:recommended` 新增两条规则命中 **12 处真实问题**（`preserve-caught-error` **7 处** / `no-useless-assignment` **5 处**，精确清单见文档）。已预检排除 Electron IPC 序列化 `Error.cause` 的风险（3 处原始错误均为原生 Error、handler 层只取 `.message` 不穿 IPC、渲染端零消费 `.cause`）。策略：**先修代码（行为等价）后升版本**，使二者可独立回退
 - [TypeScript 7 升级评估（阻塞中 · 监控项）](Active/TYPESCRIPT_7_FOLLOWUPS.md) — ⏸️ Blocked：TS 7.0.2 被 `@angular/compiler-cli@22.3.0` 的 peer `>=6.0 <6.1` 硬阻塞，且 `@typescript-eslint/parser@8.74.0` 的 peer `>=4.8.4 <6.1.0` 构成**第二条独立阻塞**（两条须同时解除）。预计随 Angular 23.0（官方排期 ~2027-06）解锁。**当前无可执行内容，故降级为监控项**（沿用 `Active/` 既有 `_FOLLOWUPS.md` 形态），解锁后转独立 task
 - [性能优化第三轮 — 后续跟进项](Active/PERFORMANCE_ROUND3_FOLLOWUPS.md) — 2026-11-22 终验外部评审（APPROVED）转出的 4 项待办：F-1 应用内存打点（新增第二个隐藏 BrowserWindow）/ F-2 超大目录（>3000 章）虚拟滚动方案重评 / F-3 真实环境数据闭环（冷启动耗时、webview 存活、CF 端到端、3000 章目录计时）/ F-4 F10 超时行为变更的用户反馈跟踪
 - [工程基线后续优化项](Active/ENGINEERING_BASELINE_FOLLOWUPS.md) — 2026-11-12 规范债收口任务外部审查确认为真实但超出范围的 3 项预存技术债：S-1 Sass `@import`→`@use` 迁移 / S-2 CSS 资源路径改相对路径 / S-3 CI lint 与 Playwright 安装并行化，各附触发条件与「本次不做」理由
@@ -16,6 +14,22 @@
 ## Completed Tasks (Archive)
 
 ### 2026-11
+
+- ✅ [ESLint 10 升级](Archive/2026-11/ESLINT_10_UPGRADE_PLAN.md) — Completed 2026-11-29
+  - 版本：`eslint` 9.39.5 → 10.16.0、`@eslint/js` → 10.0.1（`typescript-eslint@8.74.0` / `angular-eslint@22.8.0` 均支持 eslint ^10，无 peer 阻碍）
+  - 修复 `eslint:recommended` v10 新增两条规则命中的 **12 处真实问题**：`preserve-caught-error` **7 处**（挂 `cause: 原始错误`）+ `no-useless-assignment` **5 处**（删被覆盖的初始化值，try/catch 两路均赋值，TS CFA 安全）
+  - 其余 13 项 breaking change **逐条实证**（`.eslintrc` 不存在 / 无 JSX / 无 eslint-env 注释 / 无 globalThis 遮蔽 / 无自定义 rule / CommonJS 不经 jiti / Node 版本已满足 / `NO_COLOR=1` 实测无 ANSI 等），无一构成影响
+  - 验证：ESLint 10 全量 **241 文件 0 error 0 warning**、vitest **76 文件 / 1237 用例全绿**、双端 `tsc --noEmit` 0 错误（无 TS2454）、build + format:check 通过、**Electron 45 headless 冒烟测试 10/10 PASS**（覆盖 will-navigate 导航拦截 / bundle JSON 解析 cause 链 / 迁移报告读取三态）
+  - 外部评审 3 轮（requirement / plan / code）均 APPROVED；2 条重要级**既有**问题登记为遗留技术债 L-1（`fallbackSaveDialog` 失败会吞掉原始错误）/ L-2（`(e as Error).message` 对非 Error 抛出值不安全，当前路径不可达）
+  - 回滚：`git revert <版本升级 commit>`，代码修复可保留（ESLint 9 下行为等价）
+
+- ✅ [Angular 22.3 编译标志提前开启（strictUnknownElements / strictNgTemplateTypes）](Archive/2026-11/ANGULAR_STRICT_TEMPLATE_FLAGS_PLAN.md) — Completed 2026-11-29
+  - 两标志 v22.3 起可选、**v23 计划默认开启**，提前开启以清零存量模板类型问题
+  - **阳性对照验证标志真实生效**：注入未知元素 / `<ng-template>` 未知属性绑定分别报 NG8001 / NG8002 —— 排除「选项未接线导致假绿」；注入内容已还原，`src/` 零修改
+  - 「天然干净」两条根因：`strictNgTemplateTypes` 覆盖面为 0（项目零 `<ng-template>` 用量，统计口径含外联模板 `.html` 与内联模板 `.ts`）；唯一的非标准元素 `<webview>` 由 `NO_ERRORS_SCHEMA` 豁免
+  - 全量核查 `public_options.d.ts` 全部 15 个 `strict*` 选项无遗漏；`strictLiteralTypes` 默认 `false` unless `strictTemplates` is set —— 本项目已开 `strictTemplates`，故**已隐式生效**（探针实证：注入 `{ a: 1 }.a.b` 报 TS2339）
+  - 验证：build / lint / format:check 通过、1237 用例全绿、CI 口径与本地一致
+  - 遗留：universal-search 的 `NO_ERRORS_SCHEMA` 宽泛豁免使该组件模板不受两标志保护（已登记为独立技术债）
 
 - ✅ [安全与性能硬化（2026-11 静态审查整改）](Archive/2026-11/SECURITY_PERF_HARDENING_PLAN.md) — Completed 2026-11-27
   - 安全：fetch 重定向逐跳 SSRF 校验、`isPrivateHost` IPv6/6to4/NAT64/.localhost、window.open 与导航护栏、session 权限收口、openExternal 仅 http(s)、zip 解压上限、CSP、preload 通道白名单、pom-local realpath
