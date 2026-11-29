@@ -54,6 +54,7 @@ npm run dev
 - [书源开发指南](docs/Usage/BOOKSOURCE_GUIDE.md) — JSON 书源（BookSourceDoc）字段规范、CSS/正则双模式规则、GET/POST/POST_RAW 搜索、旧 `.js` 自动迁移
 - [扩展开发指南](docs/Usage/EXTENSION_GUIDE.md) — UserScript 头部、v1 限制（仅元数据加载 + eval 测试入口）、`ad-remover.js` 示例
 - [封面缓存说明](docs/Usage/COVER_CACHE.md) — 缓存目录、SSRF 防护、`local://` / `asset://` / `data:` / `http(s)` 渲染协议、`/settings/cache` 管理页
+- [E2E 测试避坑指南](docs/Usage/E2E_PITFALLS.md) — Playwright 环境陷阱与正确写法：鼠标初始位置 (0,0) 误触发 hover、CSS transition 中间帧、配置文件必须在仓库根、`/search` 占位组件、reader stub 路由被重定向、导入按书名去重、浏览器模式无 Electron IPC、e2e 覆盖盲区
 
 ## 项目结构
 
@@ -109,7 +110,7 @@ fixtures/                  # 书源迁移测试样本：booksources/（脱敏 .j
 scripts/                   # 工具脚本：audit-booksources.ts（书源盘点，P0）+ e2e-*.cjs + check-package-deps.ts（打包依赖守卫）+ ng-zorro-css.ts（按组件生成 ng-zorro 样式）+ build-release.sh（一键打包，macOS / Linux 单一入口）
 docs/
 ├── Architecture/          # 设计稿（白虎阅读 v1.1）
-├── Usage/                 # BOOKSOURCE_GUIDE / EXTENSION_GUIDE / COVER_CACHE
+├── Usage/                 # BOOKSOURCE_GUIDE / EXTENSION_GUIDE / COVER_CACHE / E2E_PITFALLS
 ├── Task/                  # Active + Archive/2026-MM
 ├── superpowers/specs/     # 设计文档（如 2026-09-24-online-search-import-design.md）
 └── CONVENTIONS.md         # 命名 / 拆分 / OnPush / 测试 等长篇参考
