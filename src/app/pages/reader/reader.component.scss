@@ -409,6 +409,11 @@
     .reader-page.w#{$w} .right-bar-list {
       transform: none;
     }
+    /* 宽屏下左栏恒显形 → 激活按钮始终需要桥接段衔接面板 */
+    .reader-page.w#{$w} .left-bar-list dd.act {
+      width: 69px;
+      border-right: none;
+    }
   }
 }
 /* 左栏自动隐藏区间（上方 min-width 展开规则的互补区间）：栏与面板都未
@@ -481,12 +486,38 @@
 .reader-page .right-bar-list dd a:hover .lbl {
   color: var(--r-accent);
 }
+/* 激活态按钮（目录/设置）：与普通按钮同宽 60px，**保留右边框** ——
+ * 按钮列的右侧框线（各 dd 的 border-right 落在列右缘 60px 处）因此在激活行
+ * 不断开。若这里改成 border-right:none + 拉伸到 69px，面板不可见时（窄窗
+ * 自动隐藏）该行右侧框线就没人补，视觉上缺一截。
+ * 向右延伸到面板左缘的「桥接段」只在左栏显形（面板可见）时才有意义，
+ * 见下方「显形」规则。 */
 .reader-page .left-bar-list dd.act {
   z-index: 31;
-  width: 69px;
-  border-right: none;
   background: var(--r-panel-bg) var(--r-panel-img) repeat;
   box-shadow: -10px 5px 25px -4px rgba(0, 0, 0, 0.2);
+}
+/* 激活按钮的上边框：非首个子项的 dd 一律 border-top:none，上方那条线来自
+ * 前一个兄弟的 border-bottom（只画到前一个按钮的宽度，60px），与面板左缘
+ * 之间差 9px，正好断在面板前。改由激活按钮自己画上边框（前一个兄弟让出
+ * 这条线），两段合一仍是 1px、且连续到面板左缘。 */
+.reader-page .left-bar-list dd:has(+ dd.act) {
+  border-bottom: none;
+}
+.reader-page .left-bar-list dd.act:not(:first-child) {
+  border-top: 1px solid var(--r-border-soft);
+}
+/* 左栏显形（面板可见）时：激活按钮拉伸到 69px 填满按钮列右缘(60px)到面板
+ * 左缘(69px)之间的空隙，并去掉右边框，与面板无缝相接。
+ * 显形条件与 .left-bar-list 复位条件一一对应 —— 窄窗下左栏与面板同时
+ * 显形/隐藏（面板的自动隐藏规则要求左栏与面板都不在 hover/focus 态），
+ * 故「桥接段」存在 ⟺ 面板可见，不会出现面板已隐而桥接段仍突出的情况。 */
+.reader-page .left-bar-list:hover dd.act,
+.reader-page .left-bar-list:focus-within dd.act,
+.reader-page:has(.panel-wrap:hover) .left-bar-list dd.act,
+.reader-page:has(.panel-wrap:focus-within) .left-bar-list dd.act {
+  width: 69px;
+  border-right: none;
 }
 
 /* 左侧栏底部"删除"按钮：推到最底 + 红色警告色 */
