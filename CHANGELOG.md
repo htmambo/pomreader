@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Bug Fixes
 
+- **core/logic**: 本地 TXT 分章误判 —— 章节标题正则 `第[\s\S]{1,12}[章回]` 允许「`第` + 1~12 个**任意**字符 + `章`/`回`」，正文里的"跑步**回**来"即命中，导致整段正文成为章节标题；**更严重的是命中行不落入任何章节区间，该段落从上一章正文中被整体吞掉**（阅读时看不到该内容）。现改为三道护栏：① 序号必须是数字（阿拉伯/全角/中文数字/**异体数字 廿卅卌**/英文单词序数），`回` 用 `(?!合[^\s])` 排除"回合"误判（行尾 `第三回合`、空格分隔的 `第三回合 决战` 仍可识别）；② 标题行长度上限 40 字（正则前置断言，兜底安全网）；③ 序章标题需 ≤40 字且不以句末标点收尾（循环内与文末两处分支同步生效）。**行为变更**：真实标题超 40 字、或 `第N回合` 后接非空白内容时不再被识别为标题（退化为正文，不丢内容）；修复只影响**未来导入**，已错切分的书需从原始 TXT **重新导入**（注意同一本书磁盘上可能有多个版本，须选字符数与原书 `totalChars` 一致的那份）
 - **electron/ipc**: `pom:get-fetch-ua` 的入参 schema 由 `v.nullish(v.null(), null)` 改为 `v.strictTuple([])`。`safeHandle` 用 `...rest` 收集后 parse 的是 **args 数组**，零参调用收到 `[]`，与 nullish 恒不匹配 —— 该 channel 每次调用都抛 `IpcValidationError`，设置页读不到当前 UA（`strictTuple` 额外拒绝多余参数）
 - **electron/ipc**: `pom:set-webview-encoding` 在 session 没有 `webRequest`（未初始化 partition / 老版本 Electron）时，`ses.webRequest.onHeadersReceived` 抛 TypeError 打挂 IPC；改为可选链 + 函数类型判断，缺能力时静默跳过
 - **electron/ipc**: `fetch-handler.ts` 移除 handler 内的 `require('electron')`（ESM 下无 `require` 标识符，且与文件顶部 import 不一致），改为顶部静态 import `session`

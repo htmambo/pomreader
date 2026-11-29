@@ -15,6 +15,15 @@
 
 ### 2026-11
 
+- ✅ [本地 TXT 分章误判修复（正文段落被当作章节标题）](Archive/2026-11/CHAPTER_SPLIT_FALSE_POSITIVE_FIX_PLAN.md) — Completed 2026-11-29
+  - 根因：`chapter-split.ts` 旧正则 `第[\s\S]{1,12}[章回]` 允许「`第` + 1~12 个**任意**字符 + `章`/`回`」，正文里"跑步**回**来"即命中 → 整段正文成为章节标题
+  - 连带数据丢失：命中行不落入任何 `startLine`/`endLine` 区间，该段落**从上一章正文中被吞掉**
+  - 三道护栏：① 序号必须为数字（中文/全角/**异体数字 廿卅卌**/英文单词序数）+ `回(?!合[^\s])` 排除"回合"；② 标题行长度上限 40 字（前置断言，兜底安全网）；③ 序章标题需 ≤40 字且不以句末标点收尾（**两处**分支同步生效）
+  - 验证：单测 36/36、全量 vitest 76 文件 / 1253 用例全绿、eslint 0、prettier 通过、Playwright `e2e/import-local-txt.spec.ts` 2 passed；**用用户本机真实书库（3 本书 1917 章）回归**：误判标题清零、真实章节零丢失（该回归额外发现并修复了异体数字 廿/卅/卌 缺失导致《少年阿宾》20 个真章节漏识别的问题）
+  - 外部评审：requirement 轮 NEEDS_CHANGES（英文分支未定稿 / 缺「两」 / 序章双分支 / 测试缺口）→ 全部采纳修订 → code 轮 APPROVED
+  - 已接受回归：真实标题 >40 字不再识别；`第N回合` + 非空白内容不再识别（行尾 `第三回合`、`第三回合 决战` 仍可识别）
+  - 存量错切分书需**从原始 TXT 重新导入**才生效（库内重切方案因无法保证无损已撤回，教训见归档文档 §10）
+
 - ✅ [ESLint 10 升级](Archive/2026-11/ESLINT_10_UPGRADE_PLAN.md) — Completed 2026-11-29
   - 版本：`eslint` 9.39.5 → 10.16.0、`@eslint/js` → 10.0.1（`typescript-eslint@8.74.0` / `angular-eslint@22.8.0` 均支持 eslint ^10，无 peer 阻碍）
   - 修复 `eslint:recommended` v10 新增两条规则命中的 **12 处真实问题**：`preserve-caught-error` **7 处**（挂 `cause: 原始错误`）+ `no-useless-assignment` **5 处**（删被覆盖的初始化值，try/catch 两路均赋值，TS CFA 安全）
