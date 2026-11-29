@@ -40,7 +40,21 @@ test.describe('书架页 E2E', () => {
     const firstIcon = page.locator('.rail .item .icon').first();
     await expect(rail).toBeVisible({ timeout: 10_000 });
 
+    // ── 必须先把鼠标移出 rail ────────────────────────────────────────
+    // Playwright 的鼠标初始位置为 (0,0)，恰落在左上角的 rail 上 → app 的
+    // mouseenter handler 把 expanded signal 置 true → rail 展开为 200px，
+    // 断言「默认折叠」会读到 200px 而失败（此失败自 2026-09-29 起持续存在）。
+    //
+    // 落点选 nz-content（侧栏恒占 64px，内容区自 x=64 起），语义上确定在 rail
+    // 之外，且不依赖视口尺寸。删除此 step 会导致默认折叠态断言失败；
+    // 若 Playwright 改默认鼠标位置为视口中心，本段可移除。
+    await test.step('把鼠标移到 rail 外（避免 (0,0) 误触发 mouseenter）', async () => {
+      await page.locator('nz-content').first().hover();
+    });
+
     // 默认：64px 图标轨；文字标签透明（保留占位，靠 overflow 裁剪）
+    // 先等 expanded 类移除，再断言宽度 —— 否则可能读到 180ms transition 的中间帧
+    await expect(rail).not.toHaveClass(/expanded/);
     await expect(rail).toHaveCSS('width', '64px');
     const label = page.locator('.rail .item .label').first();
     await expect(label).toHaveCSS('opacity', '0');
@@ -57,7 +71,8 @@ test.describe('书架页 E2E', () => {
     expect(Math.abs(iconExpanded.x - iconCollapsed.x)).toBeLessThan(1);
 
     // 移出后收起
-    await page.mouse.move(900, 400);
+    await page.locator('nz-content').first().hover();
+    await expect(rail).not.toHaveClass(/expanded/);
     await expect(rail).toHaveCSS('width', '64px', { timeout: 3_000 });
   });
 
