@@ -25,6 +25,7 @@ node scripts/e2e-import-online.cjs     # 终端 2：默认连 127.0.0.1:4200
 | `e2e-search.cjs` | `/#/book-sources/search` 跨书源聚合搜索：输入关键词 → 点搜索 → 断言确定性终态（结果列表或空态提示其一必现）+ 无 JS 错误 |
 | `e2e-txt-preview.cjs` | 导入本地 TXT → 章节切分预览展示 |
 | `e2e-cf-guard.cjs` | （需 DISPLAY，真实 Electron）普通站点 sanity + CF 站点 Tier 1 自动过盾（fetchHtml / booksourceHttpProxy 双链路）。CF 自动过盾受站点难度/网络环境影响，未自动通过时报 `⚠️ INCONCLUSIVE`（隐藏窗口转人工验证），不算应用回归 |
+| `e2e-booksource-ipc.cjs` | （真实 Electron + preload，无需 dev server）书源 IPC 链路 14 项：preload 注入、主目录读写、userData 外目录与 `/etc` 被拒、指向外部的符号链接文件被拒、越界 delete/save-json/toggle-json/delete-json 不删不写、三个 channel 非字符串入参被 schema 拒、save-draft 落盘。前置 `npm run build` + `npm run build:electron`；`npm run test:ipc` 等价于 `node scripts/e2e-booksource-ipc.cjs`；`IPC_SMOKE_PORT` 可改调试端口（默认 9444） |
 
 ## 退出码 / 输出
 

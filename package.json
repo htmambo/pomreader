@@ -17,6 +17,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "e2e": "playwright test",
+    "test:ipc": "node scripts/e2e-booksource-ipc.cjs",
     "format": "prettier --write \"src/**/*.{ts,html,scss,json,md}\" \"electron/**/*.ts\" \"*.{json,md,ts}\"",
     "format:check": "prettier --check \"src/**/*.{ts,html,scss,json,md}\" \"electron/**/*.ts\" \"*.{json,md,ts}\"",
     "lint": "eslint",

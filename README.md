@@ -29,6 +29,9 @@ npm test
 # 5. E2E（Playwright，自动起 dev server）
 npm run e2e
 
+# 5b. 书源 IPC 冒烟（真实 Electron + preload；先 npm run build && npm run build:electron）
+npm run test:ipc        # 14 项；浏览器模式 Playwright 覆盖不到 IPC（E2E_PITFALLS P-7/P-8）
+
 # 6. Electron 桌面开发（web + 主进程 watch + 启动）
 npm run dev
 #   • concurrently: ng serve --port 4200
