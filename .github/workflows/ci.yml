@@ -6,8 +6,16 @@ on:
   pull_request:
     branches: [main]
 
-# 双 job：lint+unit+build ≤5min（实际 timeout 10min 留缓冲）；e2e ≤15min（实际 timeout 20min）
+# 三 job：lint+unit+build ≤5min（实际 timeout 10min 留缓冲）；e2e ≤15min（实际 timeout 20min）；
+#         ipc-smoke ≤10min（真实 Electron + preload，需 xvfb）
 # cache restore-keys：lock 变更时不下载 ~300MB 浏览器 + ~100MB Electron（R3 patch）
+#
+# POM_SKIP_ELECTRON_DOWNLOAD：lint-unit-build 与 e2e 都不需要 Electron 二进制
+#   （build:electron 是 tsc + esbuild，e2e 是浏览器模式 Playwright），顶层跳过 postinstall
+#   的二进制下载；ipc-smoke job 覆盖为 '0' 以装二进制（ensure-electron.cjs 仅 '1' 才跳过）。
+env:
+  POM_SKIP_ELECTRON_DOWNLOAD: '1'
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -102,3 +110,51 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 7
+
+  ipc-smoke:
+    name: IPC smoke (real Electron, ≤10min)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    needs: lint-unit-build
+    env:
+      # 覆盖顶层：本 job 需要真实 Electron 二进制（file:// 加载打包产物）
+      POM_SKIP_ELECTRON_DOWNLOAD: '0'
+      ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Cache electron binary
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/electron
+            ~/.cache/electron
+          key: cache-electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            cache-electron-${{ runner.os }}-
+      # npm ci 的 postinstall（ensure-electron.cjs）装 Electron；命中缓存则很快
+      - run: npm ci
+      # 冒烟脚本依赖 file:// 打包态产物：electron/www + dist-electron
+      - name: Build renderer + main process
+        run: |
+          npm run build
+          npm run build:electron
+      # 真实 Electron 在无头 Linux 需要虚拟显示；--no-sandbox 兼容容器化 runner
+      - name: Run IPC smoke
+        run: xvfb-run -a npm run test:ipc
+        env:
+          ELECTRON_EXTRA_ARGS: '--no-sandbox'
+          IPC_SMOKE_PORT: '9444'
+      - name: Upload smoke log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipc-smoke-log
+          path: |
+            electron/www/browser/index.html
+            dist-electron/main.js
+          retention-days: 3
+          if-no-files-found: ignore

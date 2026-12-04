@@ -9,6 +9,8 @@
  * 前置条件：`npm run build` + `npm run build:electron`（需 electron/www 与 dist-electron）。
  * 运行：node scripts/e2e-booksource-ipc.cjs（或 npm run test:ipc）
  * 环境变量：IPC_SMOKE_PORT 调试端口，默认 9444（CI 并发时避免撞端口）
+ *           ELECTRON_EXTRA_ARGS 透传额外 Electron 启动参数（空格分隔），
+ *             如 CI 容器里需要 --no-sandbox
  *
  * 用独立 --user-data-dir：不抢用户正在运行实例的单实例锁，也不碰真实书库；
  * 退出时强杀子进程并清理 profile（含失败路径）。
@@ -22,6 +24,9 @@ const puppeteer = require('puppeteer-core');
 
 const ROOT = path.join(__dirname, '..');
 const DEBUG_PORT = Number(process.env.IPC_SMOKE_PORT || 9444);
+const EXTRA_ARGS = process.env.ELECTRON_EXTRA_ARGS
+  ? process.env.ELECTRON_EXTRA_ARGS.split(' ').filter(Boolean)
+  : [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pom-ipc-smoke-'));
@@ -79,7 +84,7 @@ const DOC = {
   delete env.POM_DEV_URL; // 强制走 file:// 打包态产物，不依赖 dev server
   const app = spawn(
     electronBin,
-    ['.', `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`],
+    ['.', `--remote-debugging-port=${DEBUG_PORT}`, `--user-data-dir=${profile}`, ...EXTRA_ARGS],
     { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
   app.stderr.on('data', (d) => {
