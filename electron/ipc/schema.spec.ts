@@ -9,6 +9,9 @@ import {
   GetFetchUaArgsSchema,
   SetFetchUaArgsSchema,
   SetWebviewEncodingArgsSchema,
+  BooksourceReadArgsSchema,
+  BooksourceDeleteArgsSchema,
+  BooksourceSaveDraftArgsSchema,
 } from './schema';
 
 /**
@@ -215,5 +218,57 @@ describe('SetWebviewEncodingArgsSchema', () => {
     expect(v.safeParse(SetWebviewEncodingArgsSchema, ['session_123-abc', 'auto']).success).toBe(
       true,
     );
+  });
+});
+
+describe('BooksourceReadArgsSchema / BooksourceDeleteArgsSchema', () => {
+  it('应接受 (fileName, null) 与 (fileName, sourceDir)', () => {
+    expect(v.safeParse(BooksourceReadArgsSchema, ['a.js', null]).success).toBe(true);
+    expect(v.safeParse(BooksourceReadArgsSchema, ['a.js', '/tmp/x']).success).toBe(true);
+    expect(v.safeParse(BooksourceDeleteArgsSchema, ['a.js', null]).success).toBe(true);
+  });
+
+  it('省略 sourceDir 应默认 null', () => {
+    const r = v.safeParse(BooksourceReadArgsSchema, ['a.js']) as any;
+    expect(r.success).toBe(true);
+    expect(r.output[1]).toBe(null);
+  });
+
+  it('空 / 非字符串 / 超长 fileName 应失败', () => {
+    expect(v.safeParse(BooksourceReadArgsSchema, ['', null]).success).toBe(false);
+    expect(v.safeParse(BooksourceReadArgsSchema, [123, null]).success).toBe(false);
+    expect(v.safeParse(BooksourceReadArgsSchema, ['a'.repeat(256), null]).success).toBe(false);
+  });
+
+  it('非字符串 sourceDir 应失败', () => {
+    expect(v.safeParse(BooksourceReadArgsSchema, ['a.js', 42]).success).toBe(false);
+  });
+
+  it('回归：真实注册方式下 rest args 校验生效', async () => {
+    const ipc = makeIpcMainMock();
+    const handler = vi.fn(async (_e: unknown, [fileName, sourceDir]: [string, string | null]) => ({
+      fileName,
+      sourceDir,
+    }));
+    safeHandle(ipc, 'pom:booksource-read', BooksourceReadArgsSchema, handler);
+    await expect(ipc.invoke('pom:booksource-read', 'a.js', null)).resolves.toEqual({
+      fileName: 'a.js',
+      sourceDir: null,
+    });
+    await expect(ipc.invoke('pom:booksource-read', 123, null)).rejects.toBeInstanceOf(
+      IpcValidationError,
+    );
+  });
+});
+
+describe('BooksourceSaveDraftArgsSchema', () => {
+  it('应接受 (fileName, content)（含空 content）', () => {
+    expect(v.safeParse(BooksourceSaveDraftArgsSchema, ['draft.json', '{}']).success).toBe(true);
+    expect(v.safeParse(BooksourceSaveDraftArgsSchema, ['draft.json', '']).success).toBe(true);
+  });
+
+  it('缺 content / 非字符串 content 应失败', () => {
+    expect(v.safeParse(BooksourceSaveDraftArgsSchema, ['draft.json']).success).toBe(false);
+    expect(v.safeParse(BooksourceSaveDraftArgsSchema, ['draft.json', 123]).success).toBe(false);
   });
 });

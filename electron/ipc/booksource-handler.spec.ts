@@ -14,6 +14,7 @@ import {
   resolvePath,
   resolveDir,
   resolveJsonPath,
+  resolveSourceDir,
   registerBookSourceHandler,
 } from './booksource-handler';
 
@@ -391,5 +392,164 @@ describe('JSON 书源 channel（save → list → toggle → delete round-trip�
     await expect(call('pom:booksource-delete-json', '../escape.json', null)).rejects.toThrow(
       /非法 fileName/,
     );
+  });
+});
+
+/* ── sourceDir 白名单 + 通用 channel 迁 safeHandle（2026-12-04 安全收口） ── */
+
+describe('sourceDir 白名单（resolveSourceDir / resolve* 越界拒绝）', () => {
+  let tmpUserData: string;
+  let outside: string;
+
+  beforeEach(() => {
+    tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'srcdir-userdata-'));
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'srcdir-outside-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpUserData, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('userData 内的绝对路径应放行（含尚未创建的子目录）', () => {
+    const legacy = path.join(tmpUserData, 'booksources_legacy');
+    expect(resolveSourceDir(tmpUserData, legacy)).toBe(legacy);
+    expect(resolvePath(tmpUserData, 'a.js', legacy)).toBe(path.join(legacy, 'a.js'));
+    expect(resolveJsonPath(tmpUserData, 'a.json', legacy)).toBe(path.join(legacy, 'a.json'));
+    expect(resolveDir(tmpUserData, legacy)).toBe(legacy);
+  });
+
+  it('userData 外的绝对路径应拒绝（read / delete / save 全链路）', () => {
+    expect(resolveSourceDir(tmpUserData, outside)).toBeNull();
+    expect(resolvePath(tmpUserData, 'id_rsa', outside)).toBeNull();
+    expect(resolveJsonPath(tmpUserData, 'x.json', outside)).toBeNull();
+    expect(resolveDir(tmpUserData, outside)).toBeNull();
+    expect(resolvePath(tmpUserData, 'passwd', '/etc')).toBeNull();
+  });
+
+  it('前缀相同但不同目录不应误判（<userData>-evil）', () => {
+    const evil = `${tmpUserData}-evil`;
+    fs.mkdirSync(evil, { recursive: true });
+    try {
+      expect(resolveSourceDir(tmpUserData, evil)).toBeNull();
+      expect(resolvePath(tmpUserData, 'x.js', evil)).toBeNull();
+    } finally {
+      fs.rmSync(evil, { recursive: true, force: true });
+    }
+  });
+
+  it('userData 内指向外部的符号链接应拒绝（realpath 判定，含其下未创建路径）', () => {
+    const link = path.join(tmpUserData, 'escape');
+    fs.symlinkSync(outside, link);
+    expect(resolveSourceDir(tmpUserData, link)).toBeNull();
+    expect(resolveSourceDir(tmpUserData, path.join(link, 'sub'))).toBeNull();
+    expect(resolvePath(tmpUserData, 'x.js', link)).toBeNull();
+    expect(resolveDir(tmpUserData, link)).toBeNull();
+  });
+
+  it('相对路径仍应拒绝', () => {
+    expect(resolveSourceDir(tmpUserData, 'relative')).toBeNull();
+    expect(resolveSourceDir(tmpUserData, '../escape')).toBeNull();
+  });
+});
+
+describe('通用 channel（read / delete / save-draft）迁 safeHandle 后', () => {
+  let tmpUserData: string;
+  let outside: string;
+  let handlers: Map<string, HandlerFn>;
+
+  const call = (channel: string, ...args: unknown[]): Promise<unknown> =>
+    Promise.resolve(handlers.get(channel)!({}, ...args));
+
+  beforeEach(() => {
+    tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'generic-ipc-userdata-'));
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'generic-ipc-outside-'));
+    const fake = createFakeIpcMain();
+    registerBookSourceHandler(
+      fake as unknown as Parameters<typeof registerBookSourceHandler>[0],
+      tmpUserData,
+    );
+    handlers = fake.handlers;
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpUserData, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('read：主目录与 legacy 目录（均在 userData 内）可读', async () => {
+    fs.writeFileSync(path.join(tmpUserData, 'booksources', 'a.js'), '// @name A', 'utf-8');
+    await expect(call('pom:booksource-read', 'a.js', null)).resolves.toBe('// @name A');
+
+    const legacy = path.join(tmpUserData, 'booksources_legacy');
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(path.join(legacy, 'old.js'), 'legacy', 'utf-8');
+    await expect(call('pom:booksource-read', 'old.js', legacy)).resolves.toBe('legacy');
+  });
+
+  it('read：userData 外的 sourceDir 应拒绝（不读盘）', async () => {
+    fs.writeFileSync(path.join(outside, 'secret.json'), 'TOP-SECRET', 'utf-8');
+    await expect(call('pom:booksource-read', 'secret.json', outside)).rejects.toThrow(/sourceDir/);
+    await expect(call('pom:booksource-read', 'passwd', '/etc')).rejects.toThrow(/sourceDir/);
+  });
+
+  it('read：文件本身是指向外部的符号链接应拒绝', async () => {
+    fs.writeFileSync(path.join(outside, 'secret.json'), 'TOP-SECRET', 'utf-8');
+    fs.symlinkSync(
+      path.join(outside, 'secret.json'),
+      path.join(tmpUserData, 'booksources', 'evil.json'),
+    );
+    await expect(call('pom:booksource-read', 'evil.json', null)).rejects.toThrow(/符号链接/);
+  });
+
+  it('read：空 / 非字符串 fileName 被 schema 拒绝', async () => {
+    await expect(call('pom:booksource-read', '', null)).rejects.toThrow(/invalid args/);
+    await expect(call('pom:booksource-read', 123, null)).rejects.toThrow(/invalid args/);
+  });
+
+  it('delete：删主目录文件 + 清理 marker；越界 sourceDir 不删任何东西', async () => {
+    const dir = path.join(tmpUserData, 'booksources');
+    fs.writeFileSync(path.join(dir, 'old.js'), 'x', 'utf-8');
+    fs.writeFileSync(path.join(dir, 'old.js.enabled'), '', 'utf-8');
+    await call('pom:booksource-delete', 'old.js', null);
+    expect(fs.existsSync(path.join(dir, 'old.js'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'old.js.enabled'))).toBe(false);
+
+    fs.writeFileSync(path.join(outside, 'keep.js'), 'x', 'utf-8');
+    await expect(call('pom:booksource-delete', 'keep.js', outside)).rejects.toThrow(/sourceDir/);
+    expect(fs.existsSync(path.join(outside, 'keep.js'))).toBe(true);
+  });
+
+  it('delete：非字符串 fileName 被 schema 拒绝', async () => {
+    await expect(call('pom:booksource-delete', 42, null)).rejects.toThrow(/invalid args/);
+  });
+
+  it('save-draft：写入 drafts 目录；非法 fileName / 非字符串 content 被拒', async () => {
+    await call('pom:booksource-save-draft', 'draft.json', '{"a":1}');
+    expect(
+      fs.readFileSync(path.join(tmpUserData, 'booksources_drafts', 'draft.json'), 'utf-8'),
+    ).toBe('{"a":1}');
+    await expect(call('pom:booksource-save-draft', '../evil.json', '{}')).rejects.toThrow(
+      /非法 fileName/,
+    );
+    await expect(call('pom:booksource-save-draft', 'x.json', 123)).rejects.toThrow(/invalid args/);
+  });
+
+  it('save-json / delete-json / toggle-json：越界 sourceDir 应拒绝且不落盘不改写', async () => {
+    await expect(
+      call('pom:booksource-save-json', 'x.json', makeJsonDoc(), outside),
+    ).rejects.toThrow(/sourceDir/);
+    expect(fs.existsSync(path.join(outside, 'x.json'))).toBe(false);
+
+    fs.writeFileSync(path.join(outside, 'y.json'), JSON.stringify(makeJsonDoc()), 'utf-8');
+    await expect(call('pom:booksource-toggle-json', 'y.json', false, outside)).rejects.toThrow(
+      /sourceDir/,
+    );
+    expect(JSON.parse(fs.readFileSync(path.join(outside, 'y.json'), 'utf-8')).enabled).toBe(true);
+
+    await expect(call('pom:booksource-delete-json', 'y.json', outside)).rejects.toThrow(
+      /sourceDir/,
+    );
+    expect(fs.existsSync(path.join(outside, 'y.json'))).toBe(true);
   });
 });

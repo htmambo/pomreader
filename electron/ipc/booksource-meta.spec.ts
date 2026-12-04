@@ -6,6 +6,8 @@ import {
   safeFileName,
   safeJsonFileName,
   atomicWrite,
+  isPathWithin,
+  realpathBestEffort,
   scanJsonDir,
   validateBookSourceDocStructure,
 } from './booksource-meta';
@@ -340,5 +342,66 @@ describe('scanJsonDir（.json 书源扫描）', () => {
     fs.writeFileSync(path.join(tmpDir, 'd.txt'), 'x');
     const items = scanJsonDir(tmpDir);
     expect(items.map((i) => String(i.fileName))).toEqual(['a.json', 'b.json']);
+  });
+});
+
+/* ── sourceDir 白名单基础件（2026-12-04 安全收口） ─────────────────────── */
+
+describe('realpathBestEffort / isPathWithin', () => {
+  let root: string;
+  let outside: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'within-root-'));
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'within-outside-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('root 自身与已存在子路径应判定在内部', () => {
+    const sub = path.join(root, 'booksources');
+    fs.mkdirSync(sub, { recursive: true });
+    expect(isPathWithin(root, root)).toBe(true);
+    expect(isPathWithin(root, sub)).toBe(true);
+    expect(isPathWithin(root, path.join(sub, 'a.json'))).toBe(true);
+  });
+
+  it('尚未创建的子目录应判定在内部（best-effort 逐级回退）', () => {
+    const deep = path.join(root, 'booksources_legacy', 'nested');
+    expect(fs.existsSync(deep)).toBe(false);
+    expect(isPathWithin(root, deep)).toBe(true);
+    expect(realpathBestEffort(deep)).toBe(
+      path.join(fs.realpathSync(root), 'booksources_legacy', 'nested'),
+    );
+  });
+
+  it('外部路径应判定在外部', () => {
+    expect(isPathWithin(root, outside)).toBe(false);
+    expect(isPathWithin(root, path.join(outside, 'x.json'))).toBe(false);
+  });
+
+  it('前缀相同但不同目录不应误判（<root>-evil）', () => {
+    const evil = `${root}-evil`;
+    fs.mkdirSync(evil, { recursive: true });
+    try {
+      expect(isPathWithin(root, evil)).toBe(false);
+      expect(isPathWithin(root, path.join(evil, 'x.json'))).toBe(false);
+    } finally {
+      fs.rmSync(evil, { recursive: true, force: true });
+    }
+  });
+
+  it('root 内指向外部的符号链接（含其下未创建路径）应判定在外部', () => {
+    const link = path.join(root, 'escape');
+    fs.symlinkSync(outside, link);
+    expect(isPathWithin(root, link)).toBe(false);
+    expect(isPathWithin(root, path.join(link, 'sub', 'x.json'))).toBe(false);
+  });
+
+  it('realpathBestEffort：已存在路径返回真实路径（macOS /var → /private/var）', () => {
+    expect(realpathBestEffort(root)).toBe(fs.realpathSync(root));
   });
 });

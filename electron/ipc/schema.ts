@@ -144,8 +144,17 @@ const JsFileNameSchema = v.pipe(
   v.regex(/\.js$/i, 'fileName must end with .js'),
 );
 
-/** sourceDir 可选；preload 侧传 `sourceDir ?? null`，故用 nullish 对齐现有风格 */
+/** sourceDir 可选；preload 侧传 `sourceDir ?? null`，故用 nullish 对齐现有风格。
+ *  ⚠️ 这里只钉类型：绝对路径 + userData 子树白名单由 handler 内 resolveSourceDir 判。 */
 const OptionalSourceDirSchema = v.nullish(v.string(), null);
+
+/** 通用 fileName（read / delete / save-draft）：非空 + 长度上限。
+ *  路径分隔符 / `..` / 控制字符仍由 handler 内 safeFileName 权威校验（保持单一真相源）。 */
+const FileNameSchema = v.pipe(
+  v.string(),
+  v.minLength(1, 'fileName must be non-empty'),
+  v.maxLength(255, 'fileName must be at most 255 chars'),
+);
 
 /** pom:booksource-list-json args: void（strictTuple 拒多余参数，见 GetFetchUaArgsSchema 注释） */
 export const BooksourceListJsonArgsSchema = v.strictTuple([]);
@@ -173,6 +182,20 @@ export const BooksourceDeleteJsonArgsSchema = v.tuple([
   OptionalSourceDirSchema,
 ]);
 export type BooksourceDeleteJsonArgs = v.InferOutput<typeof BooksourceDeleteJsonArgsSchema>;
+
+/* ── booksource-handler.ts 通用 channel（原裸 ipcMain.handle，2026-12-04 迁 safeHandle） ── */
+
+/** pom:booksource-read args tuple: (fileName, sourceDir?) */
+export const BooksourceReadArgsSchema = v.tuple([FileNameSchema, OptionalSourceDirSchema]);
+export type BooksourceReadArgs = v.InferOutput<typeof BooksourceReadArgsSchema>;
+
+/** pom:booksource-delete args tuple: (fileName, sourceDir?) */
+export const BooksourceDeleteArgsSchema = v.tuple([FileNameSchema, OptionalSourceDirSchema]);
+export type BooksourceDeleteArgs = v.InferOutput<typeof BooksourceDeleteArgsSchema>;
+
+/** pom:booksource-save-draft args tuple: (fileName, content) */
+export const BooksourceSaveDraftArgsSchema = v.tuple([FileNameSchema, v.string()]);
+export type BooksourceSaveDraftArgs = v.InferOutput<typeof BooksourceSaveDraftArgsSchema>;
 
 /* ── booksource-bundle-handler.ts（书源导入/导出 bundle，设计 §5，Phase 1） ── */
 

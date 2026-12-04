@@ -32,6 +32,44 @@ export function safeJsonFileName(input: string): string | null {
 }
 
 /**
+ * best-effort realpath：目标不存在时逐级向上找已存在的祖先，realpath 后拼回剩余段。
+ *
+ * 目录尚未创建（写入场景）时 realpathSync 直接抛错，但此时仍要拦住
+ * 「祖先目录是指向外部的符号链接」这种逃逸，所以不能简单退化为字符串比较。
+ * 一路向上到根仍不存在时返回 null。
+ */
+export function realpathBestEffort(target: string): string | null {
+  const abs = path.resolve(target);
+  const rest: string[] = [];
+  let cur = abs;
+  for (;;) {
+    try {
+      const real = fs.realpathSync(cur);
+      return rest.length === 0 ? real : path.join(real, ...[...rest].reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null; // 已到根仍不存在
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+/**
+ * target 是否位于 root 子树内（含 root 本身）。
+ *
+ * 两侧都走 realpath：root 内的符号链接指向外部时，纯字符串前缀比较会被绕过
+ * （与 electron/main.ts 的 pom-local scheme 同一套口径）。
+ * 任一侧无法解析出真实路径时按「不在内部」处理（fail-closed）。
+ */
+export function isPathWithin(root: string, target: string): boolean {
+  const realRoot = realpathBestEffort(root);
+  const realTarget = realpathBestEffort(target);
+  if (!realRoot || !realTarget) return false;
+  return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep);
+}
+
+/**
  * 原子写：写 `.tmp` 后 rename；写入失败时原文件不被截断（FR-1.5）
  * Round 5 hardening（简化）：
  * - 随机 tmp 后缀防并发覆盖
