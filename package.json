@@ -9,7 +9,8 @@
   "scripts": {
     "ng": "ng",
     "start": "npm run build:ng-zorro-css && ng serve",
-    "build": "npm run build:ng-zorro-css && ng build",
+    "build": "npm run build:ng-zorro-css && ng build && node scripts/csp-hash.ts",
+    "csp-hash": "node scripts/csp-hash.ts",
     "build:ng-zorro-css": "node scripts/ng-zorro-css.ts",
     "watch": "npm run build:ng-zorro-css && ng build --watch --configuration development",
     "test": "vitest run",

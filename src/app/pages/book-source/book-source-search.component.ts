@@ -104,7 +104,14 @@ import { ImportOnlineComponent } from '../../modals/import-online/import-online.
                 <p class="intro">{{ r.intro }}</p>
               }
               <div class="result-line-2">
-                <a [href]="r.url" target="_blank" rel="noopener" class="url">{{ r.url }}</a>
+                <a
+                  [href]="r.url"
+                  target="_blank"
+                  rel="noopener"
+                  class="url"
+                  (click)="openUrl($event, r.url)"
+                  >{{ r.url }}</a
+                >
                 <button nz-button nzSize="small" nzType="primary" (click)="importBook(r)">
                   <span nz-icon nzType="download"></span>
                   导入书架
@@ -238,6 +245,22 @@ export class BookSourceSearchComponent {
    * 之前用 router.navigate(['/import-online']) 跳到一个不存在的路由，会落到默认路由（书架），
    * 看上去像「跳到书架」，但其实没打开导入 modal；改成弹 modal 与 page-header / universal-search 一致
    */
+  /**
+   * 结果 URL 点击：Electron 下走系统浏览器（pomAPI.openExternal）。
+   *
+   * 主进程的 web-contents-created 守卫对**主窗口**一律拒绝 window.open / target=_blank
+   * 且不在主窗口内 loadURL（主进程 loadURL 绕过 will-navigate / will-redirect，远程页会被
+   * 装进带 preload 的主窗口并拿到 pomAPI），所以 target="_blank" 在 Electron 里点了没反应
+   * —— 这里显式改走 openExternal。浏览器模式（无 pomAPI）保持 target="_blank" 默认行为。
+   */
+  openUrl(event: Event, url: string): void {
+    const api = (window as unknown as { pomAPI?: { openExternal?: (u: string) => Promise<void> } })
+      .pomAPI;
+    if (!api?.openExternal) return; // 浏览器模式：保持默认新标签页
+    event.preventDefault();
+    void api.openExternal(url);
+  }
+
   importBook(r: SearchResultItem): void {
     if (!r.url) {
       this.toast.warn('该条目缺少 URL，无法导入');

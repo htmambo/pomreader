@@ -61,6 +61,50 @@ if (process.platform === 'linux') {
 
 let mainWindow: BrowserWindow | null = null;
 
+// ⚠️ 必须在**任何** webContents 创建之前注册（故放在模块顶层、createWindow 之前）：
+// `web-contents-created` 是事件，不追溯 —— 之前这段注册写在 whenReady 里、且在
+// createWindow() **之后**，导致主窗口既没有弹窗拦截、也没有 webview 挂载守卫
+// （实测：注入 `<webview src="file:///etc/passwd">` 能正常挂上）。
+app.on('web-contents-created', (_e, wc) => {
+  // window.open / target=_blank：阻止新窗弹窗，改为在当前 webContents 内跳转
+  // （原 vendor 兼容补丁 ③ 现代等价）
+  wc.setWindowOpenHandler(({ url }) => {
+    // 主窗口只承载本地应用页面：拒绝弹窗，且**不**在主窗口内 loadURL ——
+    // 主进程 loadURL 不经 will-navigate / will-redirect，远程页面会被装进带 preload
+    // 的主窗口并拿到 pomAPI（比弹窗更糟）。
+    if (wc === mainWindow?.webContents) return { action: 'deny' };
+    // 其余（webview guest / 隐藏抓取窗口 / CF 过盾窗口）：只允许跳到公网 http(s)；
+    // 私网地址必须在这里拦下（SSRF）。
+    if (/^https?:\/\//.test(url)) {
+      try {
+        if (!isPrivateHost(new URL(url).hostname)) wc.loadURL(url);
+      } catch {
+        /* 非法 URL：拒绝 */
+      }
+    }
+    return { action: 'deny' };
+  });
+
+  // webview 挂载守卫：<webview> 的 `webpreferences="..."` 属性可由页面任意指定
+  // webPreferences（nodeIntegration / preload / sandbox / webSecurity…），必须在挂载前
+  // 剥离并强制，否则被注入脚本的渲染进程可借 guest 拿到 node 能力。
+  // electron.d.ts 对 webviewTag 的注释明确要求用本事件做这件事（"strip away the
+  // preload script and to validate or alter the <webview>'s initial settings"）。
+  wc.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.webSecurity = true;
+    webPreferences.allowRunningInsecureContent = false;
+    webPreferences.sandbox = true;
+    // 初始 src 只允许 http(s)：挡 file: / data: / chrome: 等本地与伪协议。
+    // 不拦私网地址 —— 万能搜索是用户自用的浏览器，地址栏输入 localhost 属正常用法，
+    // 且该路径走已存在 webview 的 loadURL，不经本事件。
+    if (!/^https?:\/\//i.test(params['src'] ?? '')) event.preventDefault();
+  });
+});
+
 function createWindow(userData: string): void {
   // 恢复上次窗口状态：位置（校验显示器可见性后）/ 尺寸 / 最大化 / 最小化
   const state = loadWindowState(userData);
@@ -233,23 +277,6 @@ app.whenReady().then(() => {
     } finally {
       resolveMigration();
     }
-  });
-
-  // 拦截所有 webContents（含 webview）的 window.open / target=_blank：
-  // 阻止新窗弹窗，改为在当前 webContents 内跳转（原 vendor 兼容补丁 ③ 现代等价）
-  app.on('web-contents-created', (_e, wc) => {
-    wc.setWindowOpenHandler(({ url }) => {
-      // 只允许在当前 webContents 内跳转到公网 http(s)；
-      // loadURL 不会触发 will-navigate / will-redirect，私网地址必须在这里拦下（SSRF）。
-      if (/^https?:\/\//.test(url)) {
-        try {
-          if (!isPrivateHost(new URL(url).hostname)) wc.loadURL(url);
-        } catch {
-          /* 非法 URL：拒绝 */
-        }
-      }
-      return { action: 'deny' };
-    });
   });
 
   // 安全网：关窗即退出后此分支通常不可达；保留以防未来 before-quit 阻止退出

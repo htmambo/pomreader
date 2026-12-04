@@ -2,8 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <!-- 安全基线：禁止远程脚本 / eval / object；file: 显式放行以兼容打包态 file:// 与
-         Angular 构建产物的内联脚本（script/style 的 unsafe-inline 仅用于本地构建产物）。
+    <!-- 安全基线：禁止远程脚本 / eval / object；file: 显式放行以兼容打包态 file://。
+         源码里 script-src 保留 'unsafe-inline' 只为兼容 ng serve（开发态不做 critical CSS
+         内联、无内联脚本，保持宽松以免 dev server 注入被拦）；**生产产物**由
+         `npm run build` 尾部的 scripts/csp-hash.ts 按实际内联脚本改写成 sha256 hash 并
+         删除 'unsafe-inline' —— Angular critical CSS 内联插的那段内联脚本照常执行，
+         其它 inline 脚本一律被拦。style-src 保留 'unsafe-inline'：Angular 运行时仍会注入
+         <style>，且 CSS 注入风险远低于脚本。
          图片/字体额外允许 data: 与 pom-local:（封面缓存）。 -->
     <meta
       http-equiv="Content-Security-Policy"

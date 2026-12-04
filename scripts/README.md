@@ -37,5 +37,6 @@ node scripts/e2e-import-online.cjs     # 终端 2：默认连 127.0.0.1:4200
 | 脚本 | 场景 |
 |---|---|
 | `audit-booksources.ts` | P0 书源存量盘点（只读，方案 §4.1）：`node scripts/audit-booksources.ts [书源目录] [--out report.json]`。目录缺省自动探测 `<userData>/booksources`；默认打印人类可读报告，`--out` 另存完整 JSON。TS 脚本：Node ≥ 22.18 原生 type stripping 直接跑，无需 tsx/ts-node、无需 dev server |
+| `csp-hash.ts` | `npm run build` 尾部执行：按产物 index.html 里实际存在的内联脚本算 sha256 写回 CSP，并从 `script-src` 删除 `'unsafe-inline'`（Angular critical CSS 内联会插一段内联脚本，hash 让它照常执行、其它 inline 脚本被拦）。找不到 CSP meta / 无 script-src / 自检不通过 → 退出码 1。幂等。手动重跑：`npm run csp-hash` |
 | `ensure-electron.cjs` | `npm ci` / `npm install` 的 postinstall 钩子：Electron 45 起 npm 包不再声明 postinstall，二进制需显式下载，否则 `node_modules/electron/dist/` 缺失、`npm run dev` / `dist` 直接失败。已就位 / `--omit=dev` / `POM_SKIP_ELECTRON_DOWNLOAD=1` 时跳过；下载失败以非零码退出 |
 | `convert-booksource.ts` | 原 .js 书源 → 新 JSON 规则离线转换：`node scripts/convert-booksource.ts <文件或目录...> [--save [--out-dir 目录] [--overwrite]] [--enable] [--compact]`。输入支持多个 .js 文件或目录（取目录下一层全部 .js）；默认仅打印转换结果不写盘，`--save` 落盘同名 .json。转换逻辑复用 `electron/ipc/booksource-migrate.ts` 的 `convertJsContent`（esbuild 现场 bundle 绕过无扩展名 import，单一事实源，禁止再抄一份）。needs-manual 的源只报告不保存；退出码 0=全部成功，1=有失败项 |
