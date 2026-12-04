@@ -398,3 +398,78 @@ describe('ChapterLoader', () => {
     });
   });
 });
+
+/* ── 2026-12-04 目录缓存 LRU（上限 5 本） ─────────────────────────────── */
+
+describe('ChapterLoader 目录缓存 LRU', () => {
+  let loader: ChapterLoader;
+
+  const chs = (n: number): Chapter[] => [makeChapter({ index: 0, title: `t${n}` })];
+
+  beforeEach(() => {
+    loader = ChapterLoader.forTest(makeDb() as never, BookSourceRegistry.forTest(stubFetcher));
+  });
+
+  it('超过上限时淘汰最久未访问的书', () => {
+    for (let i = 1; i <= 6; i++) loader.cacheChapters(`book-${i}`, chs(i));
+    expect(loader.getChaptersSync('book-1')).toBeUndefined();
+    for (let i = 2; i <= 6; i++) expect(loader.getChaptersSync(`book-${i}`)).toBeDefined();
+  });
+
+  it('读取会续期：刚读过的书不会被下一本挤掉', () => {
+    for (let i = 1; i <= 5; i++) loader.cacheChapters(`book-${i}`, chs(i));
+    expect(loader.getChaptersSync('book-1')).toBeDefined(); // 续期 book-1
+    loader.cacheChapters('book-6', chs(6));
+    expect(loader.getChaptersSync('book-1')).toBeDefined();
+    expect(loader.getChaptersSync('book-2')).toBeUndefined(); // 最久未访问
+  });
+
+  it('getChapters 命中缓存也会续期（且不查 db）', async () => {
+    const allSpy = vi.fn(async () => chs(1));
+    loader = ChapterLoader.forTest(
+      { ...makeDb(), chapterAll: allSpy } as never,
+      BookSourceRegistry.forTest(stubFetcher),
+    );
+    for (let i = 1; i <= 5; i++) loader.cacheChapters(`book-${i}`, chs(i));
+    await loader.getChapters('book-1');
+    loader.cacheChapters('book-6', chs(6));
+    expect(loader.getChaptersSync('book-1')).toBeDefined();
+    expect(loader.getChaptersSync('book-2')).toBeUndefined();
+    expect(allSpy).not.toHaveBeenCalled();
+  });
+
+  it('淘汰时同步清掉该书的正文幂等标记（重进后可再读 db）', async () => {
+    const contentSpy = vi.fn(async () => null); // 正文文档不存在 → 靠幂等标记防重复读
+    loader = ChapterLoader.forTest(
+      { ...makeDb(), chapterAll: async () => chs(1), chapterContent: contentSpy } as never,
+      BookSourceRegistry.forTest(stubFetcher),
+    );
+    for (let i = 1; i <= 5; i++) loader.cacheChapters(`book-${i}`, chs(i));
+    await loader.loadChapterBody('book-1', 0); // 记账 book-1:0
+    expect(contentSpy).toHaveBeenCalledTimes(1);
+    loader.cacheChapters('book-6', chs(6)); // 淘汰 book-1
+    expect(loader.getChaptersSync('book-1')).toBeUndefined();
+    await loader.getChapters('book-1'); // 从 db 重新拉目录
+    await loader.loadChapterBody('book-1', 0); // 标记已清 → 再读一次 db
+    expect(contentSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('evictCache 只清该书的正文幂等标记（其它书不受影响）', async () => {
+    const contentSpy = vi.fn(async () => null);
+    loader = ChapterLoader.forTest(
+      { ...makeDb(), chapterAll: async () => chs(1), chapterContent: contentSpy } as never,
+      BookSourceRegistry.forTest(stubFetcher),
+    );
+    loader.cacheChapters('book-1', chs(1));
+    loader.cacheChapters('book-2', chs(2));
+    await loader.loadChapterBody('book-1', 0);
+    await loader.loadChapterBody('book-2', 0);
+    expect(contentSpy).toHaveBeenCalledTimes(2);
+    loader.evictCache('book-1');
+    await loader.loadChapterBody('book-2', 0); // book-2 标记仍在 → 不再读 db
+    expect(contentSpy).toHaveBeenCalledTimes(2);
+    await loader.getChapters('book-1');
+    await loader.loadChapterBody('book-1', 0); // book-1 标记已清 → 再读一次
+    expect(contentSpy).toHaveBeenCalledTimes(3);
+  });
+});

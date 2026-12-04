@@ -16,6 +16,11 @@ import { DbService } from './db.service';
  *   - clearChapterContents / updateChapter（清空 / 局部字段更新）
  *
  * 不持有：books signal（→ BookRepository）；换源 / 刷新元数据 / 进度（→ BookUpdater）
+ *
+ * 缓存上限（2026-12-04）：目录缓存按书做 LRU，最多 MAX_CACHED_BOOKS 本 ——
+ * 正文由 releaseBook 在离开阅读页时释放，但目录数组本身不小（万章书 = 万个对象），
+ * 长会话里翻过的书越多常驻内存越大。淘汰只发生在**写路径**（读路径只更新纯数组
+ * 访问序，不写 signal，避免在 reader effect 里触发 NG0600 / 循环）。
  */
 @Injectable({ providedIn: 'root' })
 export class ChapterLoader {
@@ -36,10 +41,48 @@ export class ChapterLoader {
    */
   private readonly _bodyFetched = new Set<string>();
 
+  /** 目录缓存最多保留几本书（LRU） */
+  private static readonly MAX_CACHED_BOOKS = 5;
+  /** LRU 访问序（不进 signal：纯记账，读路径不得写 signal） */
+  private readonly _lruOrder: string[] = [];
+
+  /** 标记某书为最近使用（纯数组操作，读/写路径都可调） */
+  private touchLru(bookId: string): void {
+    const i = this._lruOrder.indexOf(bookId);
+    if (i >= 0) this._lruOrder.splice(i, 1);
+    this._lruOrder.push(bookId);
+  }
+
+  /** 超出上限时淘汰最久未访问的书（仅写路径调用）；同步清它的正文幂等标记 */
+  private evictIfNeeded(): void {
+    while (this._lruOrder.length > ChapterLoader.MAX_CACHED_BOOKS) {
+      const oldest = this._lruOrder.shift();
+      if (oldest === undefined) break;
+      this.pruneBodyFetched(oldest);
+      this._chaptersCache.update((m) => {
+        if (!m.has(oldest)) return m;
+        const next = new Map(m);
+        next.delete(oldest);
+        return next;
+      });
+    }
+  }
+
+  /** 清掉某书「已读过一次正文」的幂等标记（淘汰 / 删除 / 释放时必须同步清） */
+  private pruneBodyFetched(bookId: string): void {
+    const prefix = `${bookId}:`;
+    for (const key of [...this._bodyFetched]) {
+      if (key.startsWith(prefix)) this._bodyFetched.delete(key);
+    }
+  }
+
   /** 异步拉某书全部章节；首次成功后填充内存缓存 */
   async getChapters(bookId: string): Promise<Chapter[]> {
     const cached = this._chaptersCache().get(bookId);
-    if (cached) return cached;
+    if (cached) {
+      this.touchLru(bookId);
+      return cached;
+    }
     const chapters = await this.db.chapterAll(bookId);
     if (chapters.length > 0) {
       this._chaptersCache.update((m) => {
@@ -47,13 +90,17 @@ export class ChapterLoader {
         next.set(bookId, chapters);
         return next;
       });
+      this.touchLru(bookId);
+      this.evictIfNeeded();
     }
     return chapters;
   }
 
   /** 同步读内存缓存（reader effect 监听 chaptersVersion 后用） */
   getChaptersSync(bookId: string): Chapter[] | undefined {
-    return this._chaptersCache().get(bookId);
+    const hit = this._chaptersCache().get(bookId);
+    if (hit) this.touchLru(bookId);
+    return hit;
   }
 
   /**
@@ -72,6 +119,8 @@ export class ChapterLoader {
       next.set(bookId, chapters);
       return next;
     });
+    this.touchLru(bookId);
+    this.evictIfNeeded();
   }
 
   /**
@@ -104,6 +153,7 @@ export class ChapterLoader {
    * 局部更新内存缓存中的某章（避免整表 map 闭包拷贝）。
    */
   private patchCache(bookId: string, index: number, patch: Partial<Chapter>): void {
+    const existed = this._chaptersCache().has(bookId);
     this._chaptersCache.update((m) => {
       const list = m.get(bookId);
       if (!list) return m;
@@ -114,6 +164,11 @@ export class ChapterLoader {
       next.set(bookId, nextList);
       return next;
     });
+    // 缓存里本来没有这本书时不记账（避免 _lruOrder 出现幻影条目）
+    if (existed) {
+      this.touchLru(bookId);
+      this.evictIfNeeded();
+    }
   }
 
   /** 按需加载某章正文（fetch + 写 PouchDB + 刷新缓存） */
@@ -174,6 +229,8 @@ export class ChapterLoader {
       );
       return next;
     });
+    this.touchLru(bookId);
+    this.evictIfNeeded();
     this.chaptersVersion.update((v) => v + 1);
   }
 
@@ -188,6 +245,7 @@ export class ChapterLoader {
     if (!ch) return;
     const updated: Chapter = { ...ch, ...patch };
     await this.db.chapterPut(updated);
+    const existed = this._chaptersCache().has(bookId);
     this._chaptersCache.update((m) => {
       const list = m.get(bookId);
       // 缓存未加载时不写入：单章数组会被 getChapters/getChaptersSync 当成完整目录
@@ -200,6 +258,10 @@ export class ChapterLoader {
       );
       return next;
     });
+    if (existed) {
+      this.touchLru(bookId);
+      this.evictIfNeeded();
+    }
     this.chaptersVersion.update((v) => v + 1);
   }
 
@@ -208,7 +270,10 @@ export class ChapterLoader {
    * 与 deleteBook 同步级联清理，避免内存泄漏
    */
   evictCache(bookId: string): void {
-    this._bodyFetched.clear();
+    // 只清该书的正文幂等标记（原先 clear() 全部，会让其它书下次多读一次 db）
+    this.pruneBodyFetched(bookId);
+    const i = this._lruOrder.indexOf(bookId);
+    if (i >= 0) this._lruOrder.splice(i, 1);
     this._chaptersCache.update((m) => {
       const next = new Map(m);
       next.delete(bookId);
@@ -230,10 +295,8 @@ export class ChapterLoader {
   releaseBook(bookId: string): void {
     const list = this._chaptersCache().get(bookId);
     if (!list) return;
-    const prefix = `${bookId}:`;
-    for (const key of [...this._bodyFetched]) {
-      if (key.startsWith(prefix)) this._bodyFetched.delete(key);
-    }
+    this.pruneBodyFetched(bookId);
+    this.touchLru(bookId);
     if (list.every((c) => !c.content)) return;
     this._chaptersCache.update((m) => {
       const next = new Map(m);
@@ -258,6 +321,7 @@ export class ChapterLoader {
     loader._chaptersCache = signal(new Map());
     loader.chaptersVersion = signal(0);
     loader._bodyFetched = new Set<string>();
+    loader._lruOrder = [];
     return loader as ChapterLoader;
   }
 }

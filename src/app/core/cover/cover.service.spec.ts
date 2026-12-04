@@ -97,3 +97,86 @@ describe('CoverService', () => {
     expect(a).toBe(b);
   });
 });
+
+/* ── 2026-12-04 并发收敛：全局闸门 / 同 URL 去重 / 已解析 LRU ───────────── */
+
+describe('CoverService 并发收敛', () => {
+  let service: CoverService;
+
+  beforeEach(() => {
+    service = new CoverService();
+  });
+
+  it('同 URL 并发解析只发一次 IPC（in-flight 去重）', async () => {
+    const spy = vi.fn(async (req: CoverRequest) => ({
+      localPath: `/tmp/${req.url}`,
+      localRef: `local:///tmp/${req.url}`,
+    }));
+    (window as unknown as { pomAPI: unknown }).pomAPI = { coverResolveCache: spy };
+    const url = 'https://example.com/dup.jpg';
+    const [a, b, c] = await Promise.all([
+      service.resolve(url),
+      service.resolve(url),
+      service.resolve(url),
+    ]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(a).toBe(b);
+    expect(b).toBe(c);
+  });
+
+  it('全局并发闸门：20 个不同 URL 同时在途不超过 6', async () => {
+    let inFlight = 0;
+    let max = 0;
+    const spy = vi.fn(async (req: CoverRequest) => {
+      inFlight++;
+      max = Math.max(max, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return { localPath: '/x', localRef: `local://${req.url}` };
+    });
+    (window as unknown as { pomAPI: unknown }).pomAPI = { coverResolveCache: spy };
+    const urls = Array.from({ length: 20 }, (_, i) => `https://example.com/${i}.jpg`);
+    const results = await Promise.all(urls.map((u) => service.resolve(u)));
+    expect(results).toHaveLength(20);
+    expect(max).toBeLessThanOrEqual(6);
+    expect(spy).toHaveBeenCalledTimes(20);
+  });
+
+  it('已解析结果缓存：第二次 resolve 不再走 IPC', async () => {
+    const spy = vi.fn(async (req: CoverRequest) => ({
+      localPath: '/x',
+      localRef: `local://${req.url}`,
+    }));
+    (window as unknown as { pomAPI: unknown }).pomAPI = { coverResolveCache: spy };
+    await service.resolve('https://example.com/a.jpg');
+    await service.resolve('https://example.com/a.jpg');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('fallback（data:）不入缓存：失败 URL 下次仍重试 IPC', async () => {
+    const spy = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    (window as unknown as { pomAPI: unknown }).pomAPI = { coverResolveCache: spy };
+    const first = await service.resolve('https://example.com/fail.jpg');
+    const second = await service.resolve('https://example.com/fail.jpg');
+    expect(first.startsWith('data:image/svg+xml')).toBe(true);
+    expect(second.startsWith('data:image/svg+xml')).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('clear() 后已解析缓存失效（再次走 IPC）', async () => {
+    const spy = vi.fn(async (req: CoverRequest) => ({
+      localPath: '/x',
+      localRef: `local://${req.url}`,
+    }));
+    (window as unknown as { pomAPI: unknown }).pomAPI = {
+      coverResolveCache: spy,
+      coverCacheClear: vi.fn(async () => 1),
+    };
+    await service.resolve('https://example.com/b.jpg');
+    await service.clear();
+    await service.resolve('https://example.com/b.jpg');
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+});
