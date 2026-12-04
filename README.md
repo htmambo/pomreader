@@ -344,6 +344,7 @@ npm run build:ng-zorro-css    # 重新生成 src/styles/ng-zorro.generated.css
 | 打包 `pacman` 目标失败：`libcrypt.so.1: cannot open shared object file` | electron-builder 内置的 fpm(ruby) 需要 `libcrypt.so.1` | `sudo pacman -S libxcrypt-compat` |
 | 打包警告 `desktopName is not set in package.json` | 窗口 WM_CLASS 与 .desktop 文件不匹配，任务栏/启动器无法关联窗口 | `desktopName` 放 package.json **根级**（非 `build` 内），并在 `build.linux` 设 `syncDesktopName: true` |
 | Angular + Electron `file://` 报 `Failed to fetch dynamically imported module` | Angular 默认 `<base href="/">` + esbuild chunk hash 双重根因（base href 解析 + 陈旧 chunk） | 详见 `memory/angular-electron-file-base-href.md` 与 `memory/angular-electron-stale-chunk-hash.md`（同时改 `<base href="./">` + Angular `useHash=true` + 启动前清缓存） |
+| `npm ci` 后 `npm run dev` / `npm run dist` 报找不到 Electron 可执行文件 | Electron 45 的 npm 包不再用 postinstall 下载二进制（改提供 `install-electron` bin），裸 `npm ci` 后 `node_modules/electron/dist/` 与 `path.txt` 均不存在 | 仓库已补 postinstall（`node scripts/ensure-electron.cjs`）；手动补救 `node node_modules/electron/install.js`；离线或不需要桌面运行时 `POM_SKIP_ELECTRON_DOWNLOAD=1 npm ci` |
 | `dist-electron/` 出现在仓库根目录 | `npm run build:electron` 产物未声明在 `.gitignore`（已修复）；构建过程中生成 | `.gitignore` 已配置忽略；无需清理仓库内残留（首次 `npm run dist` 后自然消失） |
 
 ## 相关文档

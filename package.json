@@ -39,7 +39,8 @@
     "dist:mac:universal": "bash scripts/build-release.sh --platform mac --arch universal",
     "dist:mac:all": "bash scripts/build-release.sh --platform mac --arch all",
     "verify:package": "node scripts/check-package-deps.ts",
-    "convert:booksource": "node scripts/convert-booksource.ts"
+    "convert:booksource": "node scripts/convert-booksource.ts",
+    "postinstall": "node scripts/ensure-electron.cjs"
   },
   "private": true,
   "engines": {
