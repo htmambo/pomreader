@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+// S3：DNS 预解析复核在本文件一律走 stub（公网地址），不打真实网络
+vi.mock('dns/promises', () => ({
+  lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+}));
+
 /**
  * safe-net spec — 重定向链的超时预算语义（F10）
  *

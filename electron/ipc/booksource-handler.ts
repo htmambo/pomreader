@@ -3,8 +3,9 @@
  *
  * - 主目录 `<userData>/booksources/`；草稿 `<userData>/booksources_drafts/`
  * - 写文件走 `atomicWrite`（FR-1.5：写入失败时原文件不被截断）
- * - 渲染端传入的 `sourceDir` 一律过白名单（resolveSourceDir）：绝对路径 + 真实路径在
- *   userData 子树内，否则 read / delete / save-json 会退化成任意路径读/删/写
+ * - 渲染端传入的 `sourceDir` 一律过白名单（resolveSourceDir）：绝对路径 + 真实路径恰好等于
+ *   `<userData>/booksources` 或 `<userData>/booksources_legacy`，否则 read / delete / save-json
+ *   会退化成任意路径读/删/写
  * - 全部 channel 走 safeHandleWithMeta（valibot 入参校验）；仅 http-proxy 仍为裸 handle
  *   （入参是对象且字段全在 safeNetRequest 内再校验，见文件末尾）
  * - HTTP 代理走 `safeNetRequest`（含 isPrivateHost SSRF 防护）
@@ -17,6 +18,7 @@ import * as path from 'path';
 import {
   atomicWrite,
   isPathWithin,
+  realpathBestEffort,
   safeFileName,
   safeJsonFileName,
   scanJsonDir,
@@ -29,15 +31,21 @@ import {
   safeHandleWithMeta,
   BooksourceDeleteArgsSchema,
   BooksourceDeleteJsonArgsSchema,
+  BooksourceHttpProxyArgsSchema,
   BooksourceListJsonArgsSchema,
   BooksourceReadArgsSchema,
   BooksourceSaveDraftArgsSchema,
   BooksourceSaveJsonArgsSchema,
   BooksourceToggleJsonArgsSchema,
 } from './schema';
+import { TRUSTED_SENDER_OPTION } from './trust';
 
 const PRIMARY_DIR = 'booksources';
 const DRAFTS_DIR = 'booksources_drafts';
+/** legacy 目录（与 booksource-migrate.ts 的 LEGACY_DIR 同名，渲染端经 legacy-list 回传） */
+const LEGACY_DIR = 'booksources_legacy';
+/** 渲染端可传入的 sourceDir 白名单：只有这两个目录本身（不含其子目录） */
+const ALLOWED_SOURCE_DIRS = [PRIMARY_DIR, LEGACY_DIR];
 const HTTP_TIMEOUT_MS = 15000;
 
 function primaryDir(userData: string): string {
@@ -49,23 +57,44 @@ function draftsDir(userData: string): string {
 }
 
 /**
- * sourceDir 白名单：必须是绝对路径，且真实路径位于 userData 子树内。
+ * sourceDir 白名单：必须是绝对路径，且真实路径**恰好等于** `<userData>/booksources` 或
+ * `<userData>/booksources_legacy`（两目录本身，不含子目录），且该白名单目录自身仍位于
+ * userData 真实路径之下。
  *
- * 合法来源只有两处 —— 主目录 `<userData>/booksources` 与 legacy 目录
- * `<userData>/booksources_legacy`（由 pom:booksource-legacy-list 回传）。
- * 渲染端传入的其它绝对路径（`/etc`、`~/.ssh`…）一律拒绝：否则 read / delete /
- * save-json 会退化成「任意路径读 / 删 / 写」提权原语（渲染进程一旦被注入脚本即全盘可控）。
+ * 合法来源只有两处 —— 主目录（pom:booksource-list-json 回传）与 legacy 目录
+ * （pom:booksource-legacy-list 回传）。渲染端传入的任何其它路径一律拒绝：否则
+ * read / delete / save-json 会退化成「任意路径读 / 删 / 写」提权原语
+ * （渲染进程一旦被注入脚本即全盘可控；userData 内的 `Local Storage`、`Cookies` 等
+ * 也在同一棵子树下，仅判「在 userData 内」不够）。
  *
  * 判定走 realpath 而非字符串前缀：userData 内若存在指向外部的符号链接，
  * 前缀比较会被绕过。目录尚未创建时由 realpathBestEffort 逐级回退（写入场景需要）。
+ * 任一侧解析不出真实路径 → fail-closed 拒绝。
+ *
+ * 不做大小写宽松比较：两个合法生产者都用同一份常量 `path.join(userData, '<name>')`
+ * 构造路径，两侧 realpath 的字符串必然一致；放宽反而会在大小写敏感卷上放行
+ * `BOOKSOURCES` 这类**不同**目录。`booksources_drafts` 不在白名单内 —— 草稿只经
+ * `pom:booksource-save-draft`（无 sourceDir 入参）写入，渲染端从不把它当 sourceDir 传回。
+ *
+ * 残余（本地攻击者面）：两次 realpath 之间存在 TOCTOU；`<userData>/booksources` 本身被换成
+ * 指向外部的符号链接时，`isPathWithin(userData, allowed)` 会拒绝（下面的第二道判定）。
  */
 export function resolveSourceDir(userData: string, sourceDir: string): string | null {
   if (!path.isAbsolute(sourceDir)) return null;
-  if (!isPathWithin(userData, sourceDir)) return null;
-  return sourceDir;
+  const real = realpathBestEffort(sourceDir);
+  if (!real) return null;
+  for (const name of ALLOWED_SOURCE_DIRS) {
+    const allowed = realpathBestEffort(path.join(userData, name));
+    if (!allowed) continue;
+    if (real !== allowed) continue;
+    // 第二道判定：白名单目录自身不能是指向 userData 之外的符号链接
+    if (!isPathWithin(userData, allowed)) continue;
+    return sourceDir;
+  }
+  return null;
 }
 
-/** 解析书源文件绝对路径；sourceDir 必须绝对且在 userData 内（见 resolveSourceDir） */
+/** 解析书源文件绝对路径；sourceDir 必须过白名单（见 resolveSourceDir） */
 export function resolvePath(
   userData: string,
   fileName: string,
@@ -95,7 +124,7 @@ export function resolveJsonPath(
   return path.join(primaryDir(userData), safe);
 }
 
-/** 解析目录：sourceDir 必须绝对且在 userData 内；主目录自动创建 */
+/** 解析目录：sourceDir 必须过白名单；主目录自动创建 */
 export function resolveDir(userData: string, sourceDir: string | null | undefined): string | null {
   if (sourceDir) return resolveSourceDir(userData, sourceDir);
   const dir = primaryDir(userData);
@@ -113,7 +142,7 @@ function rejectReason(
   const nameOk = jsonOnly ? safeJsonFileName(fileName) : safeFileName(fileName);
   if (!nameOk) return jsonOnly ? '非法 fileName（必须 .json 结尾）' : '非法 fileName';
   if (sourceDir && !resolveSourceDir(userData, sourceDir)) {
-    return 'sourceDir 非法（必须是 userData 内的绝对路径）';
+    return 'sourceDir 非法（必须是 <userData>/booksources 或 <userData>/booksources_legacy）';
   }
   return '非法 fileName 或 sourceDir';
 }
@@ -155,6 +184,7 @@ export function registerBookSourceHandler(
       assertReadableWithinUserData(userData, p);
       return readFileOrFail(p);
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   /* ── JSON 书源（BookSourceDoc）channel（方案 §3.4） ────────────────────────
@@ -171,6 +201,7 @@ export function registerBookSourceHandler(
       await migrationDone;
       return scanJsonDir(primaryDir(userData));
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   // 保存 JSON 书源：入参过 valibot（探针）+ 结构校验（必填存在性），内容 JSON.stringify(doc, null, 2)
@@ -181,7 +212,11 @@ export function registerBookSourceHandler(
     BooksourceSaveJsonArgsSchema,
     (_e, [fileName, doc, sourceDir]) => {
       const dir = resolveDir(userData, sourceDir);
-      if (!dir) throw new Error('sourceDir 非法（必须是 userData 内的绝对路径）');
+      if (!dir) {
+        throw new Error(
+          'sourceDir 非法（必须是 <userData>/booksources 或 <userData>/booksources_legacy）',
+        );
+      }
       const safe = safeJsonFileName(fileName);
       if (!safe) throw new Error('非法 fileName（必须 .json 结尾）');
       const reason = validateBookSourceDocStructure(doc);
@@ -189,6 +224,7 @@ export function registerBookSourceHandler(
       fs.mkdirSync(dir, { recursive: true });
       atomicWrite(path.join(dir, safe), JSON.stringify(doc, null, 2));
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   // 启停：读 → 改文档内 enabled 字段 → atomicWrite 回写（JSON 源不再用 marker 文件）
@@ -205,6 +241,7 @@ export function registerBookSourceHandler(
       doc.enabled = enabled;
       atomicWrite(p, JSON.stringify(doc, null, 2));
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   // 删除：只删 .json 本体（JSON 源没有 marker，无 marker 清理）
@@ -218,6 +255,7 @@ export function registerBookSourceHandler(
       if (!p) throw new Error(rejectReason(userData, fileName, sourceDir, true));
       if (fs.existsSync(p)) fs.unlinkSync(p);
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   // legacy 删除（booksources_legacy/ 里的旧 .js）：marker 清理保留 —— legacy 目录里
@@ -236,6 +274,7 @@ export function registerBookSourceHandler(
         if (fs.existsSync(m)) fs.unlinkSync(m);
       }
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   safeHandleWithMeta(
@@ -250,20 +289,16 @@ export function registerBookSourceHandler(
       fs.mkdirSync(dir, { recursive: true });
       atomicWrite(path.join(dir, safe), content);
     },
+    TRUSTED_SENDER_OPTION,
   );
 
   // 书源 HTTP 代理（JSON 规则引擎 legado.http 同款通道走这里）
-  ipcMain.handle(
+  safeHandleWithMeta(
+    ipcMain,
     'pom:booksource-http-proxy',
-    async (
-      _e,
-      request: {
-        url: string;
-        method?: string;
-        headers?: Record<string, string>;
-        body?: string | null;
-      },
-    ) => {
+    'BooksourceHttpProxyArgsSchema',
+    BooksourceHttpProxyArgsSchema,
+    async (_e, [request]) => {
       const doRequest = () =>
         safeNetRequest(request.url, {
           method: request.method,
@@ -296,5 +331,6 @@ export function registerBookSourceHandler(
         ...(challenged ? { cfChallenge: true } : {}),
       };
     },
+    TRUSTED_SENDER_OPTION,
   );
 }

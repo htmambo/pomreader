@@ -9,8 +9,8 @@
  *  - 坏 JSON + 非 base64 → 抛错
  *  - 空对象 → 字段兜底
  */
-import { describe, it, expect } from 'vitest';
-import { parseLegadoText, mapLegadoSourceType } from './legado-parser';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { parseLegadoText, mapLegadoSourceType, fetchAndParseLegadoUrl } from './legado-parser';
 
 describe('parseLegadoText', () => {
   it('单源 JSON 对象 → 1 元素数组', () => {
@@ -139,5 +139,84 @@ describe('mapLegadoSourceType', () => {
   it('未知 type → novel 兜底', () => {
     expect(mapLegadoSourceType(99)).toBe('novel');
     expect(mapLegadoSourceType(undefined)).toBe('novel');
+  });
+});
+
+/* ── S9：Electron 走主进程 IPC（SSRF 守卫 + 8MB 上限），浏览器降级保持 fetch ── */
+
+describe('fetchAndParseLegadoUrl', () => {
+  afterEach(() => {
+    delete (window as unknown as { pomAPI?: unknown }).pomAPI;
+    vi.unstubAllGlobals();
+  });
+
+  const ONE_SOURCE = JSON.stringify([{ bookSourceName: 'A', bookSourceUrl: 'https://a.com' }]);
+
+  it('Electron：走 booksourceHttpProxy，不直接 fetch', async () => {
+    const proxy = vi.fn(async () => ({ status: 200, headers: {}, body: ONE_SOURCE }));
+    (window as unknown as { pomAPI?: unknown }).pomAPI = { booksourceHttpProxy: proxy };
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const out = await fetchAndParseLegadoUrl('https://sub.example.com/legado.json');
+    expect(out).toHaveLength(1);
+    expect(out[0].bookSourceName).toBe('A');
+    expect(proxy).toHaveBeenCalledWith({
+      url: 'https://sub.example.com/legado.json',
+      method: 'GET',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('Electron：非 2xx → 抛订阅源 HTTP 状态码', async () => {
+    (window as unknown as { pomAPI?: unknown }).pomAPI = {
+      booksourceHttpProxy: vi.fn(async () => ({ status: 500, headers: {}, body: '' })),
+    };
+    await expect(fetchAndParseLegadoUrl('https://x.example.com/a.json')).rejects.toThrow(
+      /订阅源 HTTP 500/,
+    );
+  });
+
+  it('Electron：cfChallenge 标记 → 给出人工过盾提示', async () => {
+    (window as unknown as { pomAPI?: unknown }).pomAPI = {
+      booksourceHttpProxy: vi.fn(async () => ({
+        status: 403,
+        headers: {},
+        body: '',
+        cfChallenge: true,
+      })),
+    };
+    await expect(fetchAndParseLegadoUrl('https://x.example.com/a.json')).rejects.toThrow(
+      /Cloudflare/,
+    );
+  });
+
+  it('Electron：IPC 抛错 → 包装为「拉订阅源失败」', async () => {
+    (window as unknown as { pomAPI?: unknown }).pomAPI = {
+      booksourceHttpProxy: vi.fn(async () => {
+        throw new Error('invalid-url');
+      }),
+    };
+    await expect(fetchAndParseLegadoUrl('https://x.example.com/a.json')).rejects.toThrow(
+      /拉订阅源失败.*invalid-url/,
+    );
+  });
+
+  it('浏览器降级（无 pomAPI）：仍走 fetch', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => ONE_SOURCE,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const out = await fetchAndParseLegadoUrl('https://sub.example.com/legado.json');
+    expect(out).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledWith('https://sub.example.com/legado.json', {
+      method: 'GET',
+    });
+  });
+
+  it('空 URL → 抛错', async () => {
+    await expect(fetchAndParseLegadoUrl('   ')).rejects.toThrow(/URL 为空/);
   });
 });

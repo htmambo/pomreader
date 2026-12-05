@@ -1,7 +1,9 @@
 import { BrowserWindow, IpcMain } from 'electron';
 import { URL } from 'url';
-import { isPrivateHost } from './net-guard';
+import { isPrivateHost, assertPublicHostResolution } from './net-guard';
 import { FETCH_PARTITION, getUA } from './fetch-session';
+import { FetchRenderedArgsSchema, safeHandleWithMeta } from './schema';
+import { TRUSTED_SENDER_OPTION } from './trust';
 
 const LOAD_TIMEOUT_MS = 20000;
 const POLL_INTERVAL_MS = 400;
@@ -164,6 +166,14 @@ async function renderOnce(
     return { error: 'invalid-url' };
   }
 
+  // S3：DNS 预解析私网复核。loadURL 的 DNS 由 Chromium 自行解析，预解析只能缩小 rebinding
+  // 窗口（不能闭合）；lookup 失败 fail-open，见 net-guard.ts。
+  try {
+    await assertPublicHostResolution(u.hostname);
+  } catch {
+    return { error: 'invalid-url' };
+  }
+
   try {
     await Promise.race([
       win.loadURL(rawUrl, { userAgent: getUA() }),
@@ -209,11 +219,18 @@ async function renderOnce(
 
 export function registerRenderHandler(ipcMain: IpcMain): void {
   // 渲染抓取：功能队列内串行 + 窗口级互斥（与 CF 过盾互不排队）
-  ipcMain.handle('pom:fetch-rendered', (_e, rawUrl: string) => {
-    const p = renderChain.then(() => renderOnce(getRenderWindow(), rawUrl));
-    renderChain = p.catch(() => undefined);
-    return p;
-  });
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:fetch-rendered',
+    'FetchRenderedArgsSchema',
+    FetchRenderedArgsSchema,
+    (_e, [rawUrl]) => {
+      const p = renderChain.then(() => renderOnce(getRenderWindow(), rawUrl));
+      renderChain = p.catch(() => undefined);
+      return p;
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 }
 
 /** 挑战页判定（title / body 标记），cf-guard 的可见窗口流程复用 */
@@ -283,6 +300,13 @@ async function cfFetchHtmlOnce(win: BrowserWindow, rawUrl: string): Promise<stri
     return null;
   }
   if ((u.protocol !== 'http:' && u.protocol !== 'https:') || isPrivateHost(u.hostname)) {
+    return null;
+  }
+
+  // S3：DNS 预解析私网复核（同 renderOnce；loadURL 前唯一一道主机名校验）
+  try {
+    await assertPublicHostResolution(u.hostname);
+  } catch {
     return null;
   }
 

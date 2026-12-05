@@ -1,6 +1,6 @@
 {
   "name": "pomreader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "白虎阅读 — Angular + Electron 跨平台阅读器",
   "author": "果农 <guonong@hongshu.com>",
   "homepage": "https://github.com/htmambo/pomreader",
@@ -120,6 +120,11 @@
       "!**/node_modules/{@angular,@ant-design,@babel,@ctrl,@jridgewell,@standard-schema,@types}/**",
       "!**/node_modules/{ansi-regex,ansi-styles,baseline-browser-mapping,browserslist,caniuse-lite,cliui,convert-source-map,date-fns,electron-to-chromium,emoji-regex,empathic,entities,escalade,fdir,flru,gensync,get-caller-file,get-east-asian-width,import-meta-resolve,js-tokens,jsesc,json5,ng-zorro-antd,node-releases,obug,opencc-js,parse5,picocolors,picomatch,rxjs,semver,string-width,strip-ansi,tinyglobby,tslib,update-browserslist-db,verkit,wrap-ansi,y18n,yargs-parser,yargs,zod}/**"
     ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeCliInspectArguments": false,
+      "enableNodeOptionsEnvironmentVariable": false
+    },
     "linux": {
       "target": [
         "tar.gz",

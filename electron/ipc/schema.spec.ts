@@ -12,6 +12,7 @@ import {
   BooksourceReadArgsSchema,
   BooksourceDeleteArgsSchema,
   BooksourceSaveDraftArgsSchema,
+  DbRequestArgsSchema,
 } from './schema';
 
 /**
@@ -270,5 +271,42 @@ describe('BooksourceSaveDraftArgsSchema', () => {
   it('缺 content / 非字符串 content 应失败', () => {
     expect(v.safeParse(BooksourceSaveDraftArgsSchema, ['draft.json']).success).toBe(false);
     expect(v.safeParse(BooksourceSaveDraftArgsSchema, ['draft.json', 123]).success).toBe(false);
+  });
+});
+
+/* ── DbRequestArgsSchema（S1）──
+ * 回归来源：test:ipc 真进程冒烟曾抓获「check 把 args 数组误当首参」，
+ * 导致所有 allDocs 被误拒（数组自带 Array.prototype.keys 函数）、bulkDocs 50k 上限失效。
+ * 这组用例把该契约钉在单元层，不再只依赖冒烟。 */
+describe('DbRequestArgsSchema', () => {
+  const ok = (args: unknown[]) => v.safeParse(DbRequestArgsSchema, args).success;
+
+  it('4 个白名单 op 的常规形态全部放行', () => {
+    expect(ok(['allDocs', []])).toBe(true);
+    expect(ok(['allDocs', [{}]])).toBe(true);
+    expect(ok(['allDocs', [{ include_docs: false, startkey: 'a', endkey: 'b' }]])).toBe(true);
+    expect(ok(['allDocs', [{ keys: ['smoke:1', 'smoke:2'] }]])).toBe(true);
+    expect(ok(['get', ['a']])).toBe(true);
+    expect(ok(['put', [{ _id: 'a' }]])).toBe(true);
+    expect(ok(['bulkDocs', [[{ _id: 'a' }, { _id: 'b' }]]])).toBe(true);
+  });
+
+  it('destroy / 未知 op 一律拒绝', () => {
+    expect(ok(['destroy', []])).toBe(false);
+    expect(ok(['info', []])).toBe(false);
+    expect(ok(['allDocs', [], 'extra'])).toBe(true); // v.tuple 忽略多余位置参数（与其它通道一致）
+  });
+
+  it('bulkDocs 条数上限：50000 放行 / 50001 拒绝 / 非数组拒绝', () => {
+    expect(ok(['bulkDocs', [new Array(50_000).fill({ _id: 'x' })]])).toBe(true);
+    expect(ok(['bulkDocs', [new Array(50_001).fill({ _id: 'x' })]])).toBe(false);
+    expect(ok(['bulkDocs', ['not-an-array']])).toBe(false);
+  });
+
+  it('allDocs options.keys 条数上限：50000 放行 / 50001 拒绝', () => {
+    expect(ok(['allDocs', [{ keys: new Array(50_000).fill('k') }]])).toBe(true);
+    expect(ok(['allDocs', [{ keys: new Array(50_001).fill('k') }]])).toBe(false);
+    // 非数组 keys（如数组自带的 keys 函数）不得误判为合法
+    expect(ok(['allDocs', [{ keys: () => [] }]])).toBe(false);
   });
 });

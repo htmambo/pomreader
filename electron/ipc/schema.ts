@@ -13,8 +13,9 @@
  *
  * 注：项目不升 Angular 19 / 不引 zod；valibot 95% 小于 zod（tree-shakable schema fragments）
  */
-import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron';
 import * as v from 'valibot';
+import { DB_OPS } from '../db/db-ops';
 
 /** 通用包络错误（main → renderer 走 error.message） */
 export class IpcValidationError extends Error {
@@ -30,6 +31,15 @@ export class IpcValidationError extends Error {
   }
 }
 
+/** 调用方来源守卫：只接受 `trustedSender()` 返回的那个 webContents 发起的调用。 */
+export interface SafeHandleOptions {
+  /**
+   * 动态取「可信发送方」（主窗口 webContents）。返回 null = 窗口已销毁 → 拒绝。
+   * 必须每次调用现取（不能用缓存的 id）：主窗口重建后 webContents 会换。
+   */
+  trustedSender?: () => WebContents | null;
+}
+
 /**
  * 注册一个 ipc handler：自动验证入参，按 schema parse 后传给业务 handler。
  *
@@ -37,6 +47,7 @@ export class IpcValidationError extends Error {
  * @param channel - IPC channel 名（如 'pom:fetch-html'）
  * @param schema - valibot schema（v.tuple(...) 或 v.object(...)，输入 args 直接 parse）
  * @param handler - 业务 handler；args 是 schema parse 后的对象/数组
+ * @param options - 可选；`trustedSender` 收紧调用方来源（见 SafeHandleOptions）
  *
  * 入参形态：渲染进程 `ipcRenderer.invoke(channel, a, b, c)` → 主进程 handler 收到
  * `(event, a, b, c)` 三个独立参数（Electron spread）。我们这里通过 rest 收集
@@ -49,8 +60,24 @@ export function safeHandle<TInput, TOutput>(
   channel: string,
   schema: v.GenericSchema<unknown, TInput>,
   handler: (event: IpcMainInvokeEvent, input: TInput) => Promise<TOutput> | TOutput,
+  options: SafeHandleOptions = {},
 ): void {
   ipcMain.handle(channel, async (event, ...rest: unknown[]) => {
+    if (options.trustedSender) {
+      const trusted = options.trustedSender();
+      // 身份用对象相等（不是 id）：Electron 对同一 webContents 恒返回同一实例，
+      // 而 id 在窗口销毁后可能被新 webContents 复用。
+      if (!trusted || event.sender !== trusted) {
+        throw new Error(`[${channel}] untrusted sender`);
+      }
+      // 主窗口内的 iframe 与主 frame 共享同一个 webContents（sender 相同），
+      // 但 preload 只该被主 frame 用来驱动这些通道 —— 子 frame 一律拒绝。
+      // 缺 senderFrame 一律按不可信处理（fail-closed）：Electron 运行时的
+      // IpcMainInvokeEvent 恒带该属性，只有测试 stub 会缺，spec 侧必须显式补齐。
+      if (event.senderFrame !== event.sender.mainFrame) {
+        throw new Error(`[${channel}] untrusted sender frame`);
+      }
+    }
     const args = rest;
     const parsed = v.safeParse(schema, args);
     if (!parsed.success) {
@@ -69,9 +96,10 @@ export function safeHandleWithMeta<TInput, TOutput>(
   schemaName: string,
   schema: v.GenericSchema<unknown, TInput>,
   handler: (event: IpcMainInvokeEvent, input: TInput) => Promise<TOutput> | TOutput,
+  options: SafeHandleOptions = {},
 ): void {
   registeredSchemas.set(channel, schemaName);
-  safeHandle(ipcMain, channel, schema, handler);
+  safeHandle(ipcMain, channel, schema, handler, options);
 }
 
 /* ── fetch-handler.ts 试点 schemas ─────────────────────────────── */
@@ -145,7 +173,8 @@ const JsFileNameSchema = v.pipe(
 );
 
 /** sourceDir 可选；preload 侧传 `sourceDir ?? null`，故用 nullish 对齐现有风格。
- *  ⚠️ 这里只钉类型：绝对路径 + userData 子树白名单由 handler 内 resolveSourceDir 判。 */
+ *  ⚠️ 这里只钉类型：绝对路径 + 「恰好等于 booksources / booksources_legacy」两目录白名单
+ *  由 handler 内 resolveSourceDir 判。 */
 const OptionalSourceDirSchema = v.nullish(v.string(), null);
 
 /** 通用 fileName（read / delete / save-draft）：非空 + 长度上限。
@@ -257,3 +286,111 @@ export const BooksourceLegacyConvertTryArgsSchema = v.strictTuple([JsFileNameSch
 export type BooksourceLegacyConvertTryArgs = v.InferOutput<
   typeof BooksourceLegacyConvertTryArgsSchema
 >;
+
+/* ── db-window.ts（书库 DB 代理，2026-12-05 安全收口） ────────────────────── */
+
+/** 单次 db 操作的数组规模上限（bulkDocs 文档数 / allDocs keys 数） */
+const DB_MAX_DOCS = 50_000;
+
+/**
+ * pom:db-request args tuple: (op, args)
+ * - op 钉死 4 个 PouchDB 方法（清单来自 `../db/db-ops`，与隐藏窗口执行白名单同一份真相源）
+ *   —— `destroy` 已从渲染端与 db-renderer 白名单两侧移除（它销毁整个数据库，而渲染端零生产调用方）
+ * - args 最多 2 项（现网调用只有 0~1 项）
+ * - bulkDocs 的文档数组与 allDocs 的 options.keys 各自限长，防单条 IPC 撑爆内存
+ *   （注：Electron 在 handler 之前已完成结构化克隆，这里的上限只能约束后续处理，
+ *    无法回收已发生的克隆开销 —— 字节级上限同理，故不再叠加一层全量序列化）
+ */
+export const DbRequestArgsSchema = v.pipe(
+  v.tuple([
+    v.picklist(DB_OPS),
+    v.pipe(v.array(v.unknown()), v.maxLength(2, 'args must have at most 2 entries')),
+  ]),
+  // ⚠️ check 收到的是 **[op, args 数组]**（tuple 的输出），首个业务参数要再取 args[0]。
+  // 曾误写成 ([op, first]) 直接把 args 数组当首参：数组自带 Array.prototype.keys 函数，
+  // 导致所有 allDocs 调用被误拒、bulkDocs 的 50k 上限永不生效 —— 由 test:ipc 真进程冒烟抓获。
+  v.check(([op, args]) => {
+    const first = args[0];
+    if (op === 'bulkDocs') return Array.isArray(first) && first.length <= DB_MAX_DOCS;
+    if (op === 'allDocs' && first !== null && typeof first === 'object') {
+      const keys = (first as { keys?: unknown }).keys;
+      if (keys === undefined) return true;
+      return Array.isArray(keys) && keys.length <= DB_MAX_DOCS;
+    }
+    return true;
+  }, `db payload invalid or exceeds ${DB_MAX_DOCS} entries`),
+);
+export type DbRequestArgs = v.InferOutput<typeof DbRequestArgsSchema>;
+
+/* ── 裸 handle 通道收口（2026-12-05）：以下通道此前是 ipcMain.handle 裸注册 ────── */
+
+/** 通用 URL：非空 + 长度上限（正常 URL 远小于 4096） */
+const UrlSchema = v.pipe(
+  v.string(),
+  v.minLength(1, 'url must be non-empty'),
+  v.maxLength(4096, 'url must be at most 4096 chars'),
+);
+
+/** 请求头：≤64 项，键值各 ≤8192 字符（正常 header 远小于此） */
+const HeadersSchema = v.pipe(
+  v.record(
+    v.pipe(v.string(), v.maxLength(8192, 'header name too long')),
+    v.pipe(v.string(), v.maxLength(8192, 'header value too long')),
+  ),
+  v.check((rec) => Object.keys(rec).length <= 64, 'at most 64 headers'),
+);
+
+/** HTTP 方法：先大小写归一再校验（Legado 规则里 method 大小写不统一，现状由 safeNetRequest 兜底） */
+const HttpMethodSchema = v.pipe(
+  v.string(),
+  v.maxLength(16, 'method must be at most 16 chars'),
+  v.transform((m) => m.toUpperCase()),
+  v.picklist(['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD']),
+);
+
+/** pom:fetch-rendered args tuple: (url) */
+export const FetchRenderedArgsSchema = v.tuple([UrlSchema]);
+export type FetchRenderedArgs = v.InferOutput<typeof FetchRenderedArgsSchema>;
+
+/** pom:cf-pass-manual args tuple: (url) */
+export const CfPassManualArgsSchema = v.tuple([UrlSchema]);
+export type CfPassManualArgs = v.InferOutput<typeof CfPassManualArgsSchema>;
+
+/**
+ * pom:cover-resolve-cache args tuple: (request)
+ * url 上限 4M 字符：既有 2MB data: URL 检查（handler 内）仍是权威，
+ * 这里只挡「远超 data: 规模」的字符串（2MB base64 ≈ 2.7M 字符）。
+ */
+export const CoverResolveCacheArgsSchema = v.tuple([
+  v.looseObject({
+    url: v.pipe(v.string(), v.minLength(1, 'url must be non-empty'), v.maxLength(4_000_000)),
+    referer: v.optional(v.pipe(v.string(), v.maxLength(4096))),
+    headers: v.optional(HeadersSchema),
+  }),
+]);
+export type CoverResolveCacheArgs = v.InferOutput<typeof CoverResolveCacheArgsSchema>;
+
+/** pom:cover-cache-size / pom:cover-cache-clear args: void（strictTuple 拒多余参数） */
+export const CoverCacheSizeArgsSchema = v.strictTuple([]);
+export const CoverCacheClearArgsSchema = v.strictTuple([]);
+
+/** pom:booksource-http-proxy args tuple: (request)；body 上限对齐响应侧 8MB */
+export const BooksourceHttpProxyArgsSchema = v.tuple([
+  v.looseObject({
+    url: UrlSchema,
+    method: v.optional(HttpMethodSchema),
+    headers: v.optional(HeadersSchema),
+    body: v.nullish(v.pipe(v.string(), v.maxLength(8 * 1024 * 1024))),
+  }),
+]);
+export type BooksourceHttpProxyArgs = v.InferOutput<typeof BooksourceHttpProxyArgsSchema>;
+
+/** pom:auto-import-from-url args tuple: (url) */
+export const AutoImportFromUrlArgsSchema = v.tuple([UrlSchema]);
+export type AutoImportFromUrlArgs = v.InferOutput<typeof AutoImportFromUrlArgsSchema>;
+
+/** pom:auto-import-read-text args tuple: (txtName)；落盘文件名由 sanitizeFileName 产出，远小于 255 */
+export const AutoImportReadTextArgsSchema = v.tuple([
+  v.pipe(v.string(), v.minLength(1, 'txtName must be non-empty'), v.maxLength(255)),
+]);
+export type AutoImportReadTextArgs = v.InferOutput<typeof AutoImportReadTextArgsSchema>;

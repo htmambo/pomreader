@@ -20,6 +20,13 @@ import AdmZip from 'adm-zip';
 import iconv from 'iconv-lite';
 import { safeNetRequest } from './ipc/safe-net';
 import { FETCH_PARTITION } from './ipc/fetch-session';
+import { inflateZipEntryBounded } from './ipc/zip-entry';
+import {
+  AutoImportFromUrlArgsSchema,
+  AutoImportReadTextArgsSchema,
+  safeHandleWithMeta,
+} from './ipc/schema';
+import { TRUSTED_SENDER_OPTION } from './ipc/trust';
 
 /** 触发自动导入的扩展名（rar/7z 能识别但解压不支持 → 明确报错） */
 const IMPORTABLE_EXTS = ['.txt', '.zip', '.rar', '.7z'];
@@ -80,17 +87,10 @@ function processBuffer(txtDir: string, rawName: string, bytes: Buffer): AutoImpo
       .sort((a, b) => b.header.size - a.header.size);
     if (entries.length === 0) throw new Error('压缩包内未找到 .txt 文件');
     const entry = entries[0];
-    // 解压前按 header 声明的大小限流：MAX_TXT_BYTES 此前只约束下载字节数，
-    // zip bomb 可声明极小压缩体积、解压出数 GB 文本，entry.getData() 直接吃满内存。
-    if (entry.header.size > MAX_TXT_BYTES) {
-      throw new Error(`压缩包内文本过大（>${Math.round(MAX_TXT_BYTES / 1024 / 1024)}MB）`);
-    }
     displayName = sanitizeFileName(path.basename(entry.entryName));
-    const data = entry.getData();
-    // header.size 可被伪造/截断，解压后再按实际长度兜底一次
-    if (data.length > MAX_TXT_BYTES) {
-      throw new Error(`压缩包内文本过大（>${Math.round(MAX_TXT_BYTES / 1024 / 1024)}MB）`);
-    }
+    // 有界解压：header 声明限流 + zlib maxOutputLength（真正的内存上界）+ 解压后长度复核。
+    // MAX_TXT_BYTES 此前只约束下载字节数，zip bomb 可用极小压缩体积产出数 GB 文本。
+    const data = inflateZipEntryBounded(entry, MAX_TXT_BYTES);
     text = decodeTxt(data);
   } else if (ext === '.rar' || ext === '.7z') {
     throw new Error(`暂不支持 ${ext} 自动解压，请手动解压后通过「导入本地 TXT」导入`);
@@ -231,31 +231,45 @@ export function registerAutoImport(
   });
 
   // ── 触发链 2：inline 页面（webview 导航到 .txt/.zip URL） ──────────
-  ipcMain.handle('pom:auto-import-from-url', async (_e, url: string) => {
-    const rawName = decodeURIComponent(url.split('/').pop()?.split(/[?#]/)[0] || 'page.txt');
-    const result = await safeNetRequest(url, {
-      timeoutMs: URL_FETCH_TIMEOUT_MS,
-      maxBytes: MAX_TXT_BYTES,
-    });
-    if (result.status < 200 || result.status >= 300) {
-      throw new Error(`抓取失败 HTTP ${result.status}`);
-    }
-    try {
-      const detected = processBuffer(txtDir, rawName, result.bytes);
-      notify(detected);
-      return detected;
-    } catch (e) {
-      // 解析失败同样回退正常下载流程（内存字节直接写用户所选位置）
-      const reason = (e as Error).message;
-      const saved = await fallbackSaveDialog(rawName, null, result.bytes);
-      throw new Error(saved ? `${reason}，原始文件已保存到：${saved}` : reason, { cause: e });
-    }
-  });
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:auto-import-from-url',
+    'AutoImportFromUrlArgsSchema',
+    AutoImportFromUrlArgsSchema,
+    async (_e, [url]) => {
+      const rawName = decodeURIComponent(url.split('/').pop()?.split(/[?#]/)[0] || 'page.txt');
+      const result = await safeNetRequest(url, {
+        timeoutMs: URL_FETCH_TIMEOUT_MS,
+        maxBytes: MAX_TXT_BYTES,
+      });
+      if (result.status < 200 || result.status >= 300) {
+        throw new Error(`抓取失败 HTTP ${result.status}`);
+      }
+      try {
+        const detected = processBuffer(txtDir, rawName, result.bytes);
+        notify(detected);
+        return detected;
+      } catch (e) {
+        // 解析失败同样回退正常下载流程（内存字节直接写用户所选位置）
+        const reason = (e as Error).message;
+        const saved = await fallbackSaveDialog(rawName, null, result.bytes);
+        throw new Error(saved ? `${reason}，原始文件已保存到：${saved}` : reason, { cause: e });
+      }
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 
   // ── 渲染端读取产出的 utf-8 文本（路径校验防穿越） ───────────────────
-  ipcMain.handle('pom:auto-import-read-text', (_e, txtName: string) => {
-    const p = resolveTxtPath(txtDir, String(txtName ?? ''));
-    if (!fs.existsSync(p)) throw new Error('导入产物不存在或已被清理');
-    return fs.readFileSync(p, 'utf-8');
-  });
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:auto-import-read-text',
+    'AutoImportReadTextArgsSchema',
+    AutoImportReadTextArgsSchema,
+    (_e, [txtName]) => {
+      const p = resolveTxtPath(txtDir, txtName);
+      if (!fs.existsSync(p)) throw new Error('导入产物不存在或已被清理');
+      return fs.readFileSync(p, 'utf-8');
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 }

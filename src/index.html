@@ -9,7 +9,9 @@
          删除 'unsafe-inline' —— Angular critical CSS 内联插的那段内联脚本照常执行，
          其它 inline 脚本一律被拦。style-src 保留 'unsafe-inline'：Angular 运行时仍会注入
          <style>，且 CSS 注入风险远低于脚本。
-         图片/字体额外允许 data: 与 pom-local:（封面缓存）。 -->
+         图片/字体额外允许 data: 与 pom-local:（封面缓存）。
+         connect-src 的 ws:/http:/https: 只服务 dev（HMR）与浏览器降级路径；
+         生产构建会被 scripts/csp-hash.ts 改写为 'self' file:（出网全走主进程 IPC）。 -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self' file:; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data: blob: pom-local: https: http:; font-src 'self' file: data:; connect-src 'self' file: ws: wss: http: https:; media-src 'self' file: blob:; worker-src 'self' file: blob:; object-src 'none'; base-uri 'self' file:; frame-src 'self' file: https: http:"

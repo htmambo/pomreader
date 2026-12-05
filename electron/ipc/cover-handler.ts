@@ -11,6 +11,14 @@ import { IpcMain } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { safeNetRequest } from './safe-net';
+import { collectCoverFiles, dirSizeAsync, selectEvictions } from './cover-cache';
+import {
+  CoverCacheClearArgsSchema,
+  CoverCacheSizeArgsSchema,
+  CoverResolveCacheArgsSchema,
+  safeHandleWithMeta,
+} from './schema';
+import { TRUSTED_SENDER_OPTION } from './trust';
 
 const COVERS_DIR = 'covers';
 const EXT_LIST = ['jpg', 'png', 'gif', 'webp', 'svg', 'avif', 'bmp', 'bin'];
@@ -103,42 +111,62 @@ function writeCache(dir: string, key: string, bytes: Buffer, mime: string): stri
   return target;
 }
 
-/** 递归统计目录总字节 */
-function dirSize(p: string): number {
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(p);
-  } catch {
-    return 0;
+/**
+ * P4 写入后的配额淘汰：单飞（并发下载只触发一次淘汰），失败只记日志不影响封面链路。
+ * 淘汰跳过 10 分钟内写入的文件（见 cover-cache.ts）。
+ *
+ * 外部审查 R3：飞行期间到达的写入会置 dirty；当前这轮结束后**再补一轮**，
+ * 否则缓存要等到下一次写入才收敛，期间可能持续超配额。
+ */
+const evictionFlights = new Map<string, Promise<void>>();
+const evictionDirty = new Set<string>();
+
+function scheduleEviction(dir: string): void {
+  if (evictionFlights.has(dir)) {
+    evictionDirty.add(dir);
+    return;
   }
-  if (stat.isFile()) return stat.size;
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(p, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-  let total = 0;
-  for (const entry of entries) {
-    const child = path.join(p, entry.name);
-    if (entry.isDirectory()) total += dirSize(child);
-    else {
-      try {
-        total += fs.statSync(child).size;
-      } catch {
-        /* noop */
-      }
+  const flight = (async () => {
+    try {
+      do {
+        evictionDirty.delete(dir);
+        const files = await collectCoverFiles(dir);
+        const plan = selectEvictions(files, Date.now());
+        if (plan.evict.length === 0) break;
+        let deleted = 0;
+        for (const p of plan.evict) {
+          try {
+            await fs.promises.unlink(p);
+            deleted++;
+          } catch {
+            /* 文件已被删 / 被占用：跳过 */
+          }
+        }
+        console.log(
+          `[cover-cache] evicted ${deleted}/${plan.evict.length} files; remaining ~${Math.round(
+            plan.remainingBytes / 1024 / 1024,
+          )}MB; protected ${plan.protectedSkipped}`,
+        );
+      } while (evictionDirty.has(dir));
+    } catch (e) {
+      console.warn('[cover-cache] eviction failed:', e);
+    } finally {
+      evictionFlights.delete(dir);
+      evictionDirty.delete(dir);
     }
-  }
-  return total;
+  })();
+  evictionFlights.set(dir, flight);
 }
 
 export function registerCoverHandler(ipcMain: IpcMain, userData: string): void {
   fs.mkdirSync(coversDir(userData), { recursive: true });
 
-  ipcMain.handle(
+  safeHandleWithMeta(
+    ipcMain,
     'pom:cover-resolve-cache',
-    async (_e, request: { url: string; referer?: string; headers?: Record<string, string> }) => {
+    'CoverResolveCacheArgsSchema',
+    CoverResolveCacheArgsSchema,
+    async (_e, [request]) => {
       const dir = coversDir(userData);
       const key = urlKey(request.url);
 
@@ -150,6 +178,7 @@ export function registerCoverHandler(ipcMain: IpcMain, userData: string): void {
         }
         const { mime, bytes } = decodeDataUrl(request.url);
         const filePath = writeCache(dir, key, bytes, mime);
+        scheduleEviction(dir);
         return { localPath: filePath, localRef: 'local://' + filePath };
       }
 
@@ -174,22 +203,39 @@ export function registerCoverHandler(ipcMain: IpcMain, userData: string): void {
       }
       const mime = result.headers['content-type'] ?? 'image/jpeg';
       const filePath = writeCache(dir, key, result.bytes, mime);
+      scheduleEviction(dir);
       return { localPath: filePath, localRef: 'local://' + filePath };
     },
+    TRUSTED_SENDER_OPTION,
   );
 
-  ipcMain.handle('pom:cover-cache-size', () => {
-    const dir = coversDir(userData);
-    if (!fs.existsSync(dir)) return 0;
-    return dirSize(dir);
-  });
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:cover-cache-size',
+    'CoverCacheSizeArgsSchema',
+    CoverCacheSizeArgsSchema,
+    async () => {
+      const dir = coversDir(userData);
+      if (!fs.existsSync(dir)) return 0;
+      // P4：异步遍历（原 statSync 递归在缓存大时会卡主进程）
+      return await dirSizeAsync(dir);
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 
-  ipcMain.handle('pom:cover-cache-clear', () => {
-    const dir = coversDir(userData);
-    if (!fs.existsSync(dir)) return 0;
-    const freed = dirSize(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
-    fs.mkdirSync(dir, { recursive: true });
-    return freed;
-  });
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:cover-cache-clear',
+    'CoverCacheClearArgsSchema',
+    CoverCacheClearArgsSchema,
+    async () => {
+      const dir = coversDir(userData);
+      if (!fs.existsSync(dir)) return 0;
+      const freed = await dirSizeAsync(dir);
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      await fs.promises.mkdir(dir, { recursive: true });
+      return freed;
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 }

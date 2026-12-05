@@ -34,10 +34,30 @@ export function parseLegadoText(raw: string): LegadoSource[] {
   throw new Error(`Legado 文本既不是合法 JSON 也不是 base64 JSON：${text.slice(0, 60)}…`);
 }
 
-/** 浏览器/Electron 通用：拉 URL 拿文本再 parse；非 2xx 抛 */
-export async function fetchAndParseLegadoUrl(url: string): Promise<LegadoSource[]> {
-  const u = (url ?? '').trim();
-  if (!u) throw new Error('URL 为空');
+/**
+ * 拉订阅源文本：
+ * - **Electron**（`window.pomAPI.booksourceHttpProxy` 存在）→ 走主进程 IPC：
+ *   获得 SSRF 守卫（isPrivateHost + DNS 预解析复核）、8MB 响应上限、编码探测与 CF 过盾链路。
+ *   此前直接 `fetch()` 远端 URL，等于绕过上述全部防线；
+ *   生产 CSP 的 `connect-src` 也已收紧为 `'self' file:`，直连本就会被拦。
+ * - 浏览器降级（无 pomAPI）：保持原有 `fetch()` 行为不变。
+ */
+async function fetchLegadoText(u: string): Promise<string> {
+  const proxy = typeof window !== 'undefined' ? window.pomAPI?.booksourceHttpProxy : undefined;
+  if (proxy) {
+    let res: { status: number; body: string; cfChallenge?: boolean };
+    try {
+      res = await proxy({ url: u, method: 'GET' });
+    } catch (e) {
+      throw new Error(`拉订阅源失败：${(e as Error).message ?? e}`, { cause: e });
+    }
+    if (res.cfChallenge) {
+      throw new Error('订阅源触发 Cloudflare 验证，请先在「万能搜索」打开该站点完成验证后重试');
+    }
+    if (res.status < 200 || res.status >= 300) throw new Error(`订阅源 HTTP ${res.status}`);
+    return res.body ?? '';
+  }
+
   let resp: Response;
   try {
     resp = await fetch(u, { method: 'GET' });
@@ -45,7 +65,14 @@ export async function fetchAndParseLegadoUrl(url: string): Promise<LegadoSource[
     throw new Error(`拉订阅源失败：${(e as Error).message ?? e}`, { cause: e });
   }
   if (!resp.ok) throw new Error(`订阅源 HTTP ${resp.status}`);
-  const text = await resp.text();
+  return await resp.text();
+}
+
+/** 浏览器/Electron 通用：拉 URL 拿文本再 parse；非 2xx 抛 */
+export async function fetchAndParseLegadoUrl(url: string): Promise<LegadoSource[]> {
+  const u = (url ?? '').trim();
+  if (!u) throw new Error('URL 为空');
+  const text = await fetchLegadoText(u);
   return parseLegadoText(text);
 }
 

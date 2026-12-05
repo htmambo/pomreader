@@ -17,6 +17,13 @@ import {
   resolveSourceDir,
   registerBookSourceHandler,
 } from './booksource-handler';
+import { setTrustedMainWindow } from './trust';
+
+/** 可信发送方（IPC 调用方守卫）：mock 事件必须带匹配的 sender + 主 frame */
+const MAIN_FRAME = { id: 'main-frame' };
+const SENDER = { id: 1, mainFrame: MAIN_FRAME } as const;
+const EVENT = { sender: SENDER, senderFrame: MAIN_FRAME };
+setTrustedMainWindow(() => ({ webContents: SENDER }) as never);
 
 /**
  * booksource-handler spec — IPC handler 内的 path/fs helper 导出测试
@@ -65,11 +72,17 @@ describe('resolvePath', () => {
     expect(resolvePath(tmpUserData, '', null)).toBeNull();
   });
 
-  it('绝对路径 sourceDir 应使用 sourceDir + fileName', () => {
+  it('白名单目录 sourceDir（legacy）应使用 sourceDir + fileName', () => {
+    const legacyDir = path.join(tmpUserData, 'booksources_legacy');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const p = resolvePath(tmpUserData, 'x.js', legacyDir);
+    expect(p).toBe(path.join(legacyDir, 'x.js'));
+  });
+
+  it('userData 内但不在白名单的 sourceDir 应返回 null（防任意路径读）', () => {
     const customDir = path.join(tmpUserData, 'custom');
     fs.mkdirSync(customDir, { recursive: true });
-    const p = resolvePath(tmpUserData, 'x.js', customDir);
-    expect(p).toBe(path.join(customDir, 'x.js'));
+    expect(resolvePath(tmpUserData, 'x.js', customDir)).toBeNull();
   });
 
   it('相对路径 sourceDir 应返回 null（防目录穿越）', () => {
@@ -103,11 +116,17 @@ describe('resolveDir', () => {
     expect(fs.existsSync(d2!)).toBe(true);
   });
 
-  it('绝对路径 sourceDir 应原样返回（不 mkdir）', () => {
+  it('白名单目录 sourceDir（legacy）应原样返回（不 mkdir）', () => {
+    const legacyDir = path.join(tmpUserData, 'booksources_legacy');
+    const d = resolveDir(tmpUserData, legacyDir);
+    expect(d).toBe(legacyDir);
+    expect(fs.existsSync(legacyDir)).toBe(false); // 未自动创建
+  });
+
+  it('userData 内但不在白名单的 sourceDir 应返回 null（防任意路径写）', () => {
     const customDir = path.join(tmpUserData, 'external');
-    const d = resolveDir(tmpUserData, customDir);
-    expect(d).toBe(customDir);
-    expect(fs.existsSync(customDir)).toBe(false); // 未自动创建
+    expect(resolveDir(tmpUserData, customDir)).toBeNull();
+    expect(fs.existsSync(customDir)).toBe(false);
   });
 
   it('相对路径 sourceDir 应返回 null', () => {
@@ -183,10 +202,16 @@ describe('resolveJsonPath（.json 后缀约束的路径解析）', () => {
     expect(resolveJsonPath(tmpUserData, 'foo\n.json', null)).toBeNull();
   });
 
-  it('相对 sourceDir 应返回 null；绝对 sourceDir 应拼接', () => {
+  it('相对 sourceDir 应返回 null；白名单 sourceDir 应拼接', () => {
     expect(resolveJsonPath(tmpUserData, 'x.json', 'relative')).toBeNull();
-    const dir = path.join(tmpUserData, 'ext');
+    const dir = path.join(tmpUserData, 'booksources_legacy');
     expect(resolveJsonPath(tmpUserData, 'x.json', dir)).toBe(path.join(dir, 'x.json'));
+  });
+
+  it('userData 内但不在白名单的 sourceDir 应返回 null', () => {
+    const dir = path.join(tmpUserData, 'ext');
+    fs.mkdirSync(dir, { recursive: true });
+    expect(resolveJsonPath(tmpUserData, 'x.json', dir)).toBeNull();
   });
 });
 
@@ -195,7 +220,7 @@ describe('JSON 书源 channel（save → list → toggle → delete round-trip�
   let handlers: Map<string, HandlerFn>;
 
   const call = (channel: string, ...args: unknown[]): Promise<unknown> =>
-    Promise.resolve(handlers.get(channel)!({}, ...args));
+    Promise.resolve(handlers.get(channel)!(EVENT, ...args));
 
   beforeEach(() => {
     tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'booksource-json-ipc-test-'));
@@ -257,7 +282,7 @@ describe('JSON 书源 channel（save → list → toggle → delete round-trip�
       );
 
       let settled = false;
-      const pending = Promise.resolve(fake.handlers.get('pom:booksource-list-json')!({})).then(
+      const pending = Promise.resolve(fake.handlers.get('pom:booksource-list-json')!(EVENT)).then(
         (v) => {
           settled = true;
           return v;
@@ -299,7 +324,7 @@ describe('JSON 书源 channel（save → list → toggle → delete round-trip�
       );
 
       let settled = false;
-      const pending = Promise.resolve(fake.handlers.get('pom:booksource-list-json')!({})).then(
+      const pending = Promise.resolve(fake.handlers.get('pom:booksource-list-json')!(EVENT)).then(
         (v) => {
           settled = true;
           return v;
@@ -411,12 +436,80 @@ describe('sourceDir 白名单（resolveSourceDir / resolve* 越界拒绝）', ()
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
-  it('userData 内的绝对路径应放行（含尚未创建的子目录）', () => {
+  it('两个白名单目录本身应放行（booksources / booksources_legacy，含尚未创建）', () => {
+    const primary = path.join(tmpUserData, 'booksources');
     const legacy = path.join(tmpUserData, 'booksources_legacy');
+    expect(resolveSourceDir(tmpUserData, primary)).toBe(primary);
     expect(resolveSourceDir(tmpUserData, legacy)).toBe(legacy);
     expect(resolvePath(tmpUserData, 'a.js', legacy)).toBe(path.join(legacy, 'a.js'));
     expect(resolveJsonPath(tmpUserData, 'a.json', legacy)).toBe(path.join(legacy, 'a.json'));
     expect(resolveDir(tmpUserData, legacy)).toBe(legacy);
+  });
+
+  it('userData 内但不是白名单目录应拒绝（根目录 / 其它子目录 / 白名单子目录）', () => {
+    const primary = path.join(tmpUserData, 'booksources');
+    const legacy = path.join(tmpUserData, 'booksources_legacy');
+    const other = path.join(tmpUserData, 'Local Storage');
+    const nested = path.join(primary, 'nested');
+    const nestedLegacy = path.join(legacy, 'nested');
+    for (const dir of [tmpUserData, other, nested, nestedLegacy, path.join(tmpUserData, 'x')]) {
+      expect(resolveSourceDir(tmpUserData, dir)).toBeNull();
+      expect(resolvePath(tmpUserData, 'a.js', dir)).toBeNull();
+      expect(resolveJsonPath(tmpUserData, 'a.json', dir)).toBeNull();
+      expect(resolveDir(tmpUserData, dir)).toBeNull();
+    }
+  });
+
+  it('穿越回白名单目录的路径应按 realpath 放行（booksources/../booksources）', () => {
+    const primary = path.join(tmpUserData, 'booksources');
+    const weird = path.join(primary, '..', 'booksources');
+    expect(resolveSourceDir(tmpUserData, weird)).toBe(weird);
+  });
+
+  it('指向白名单目录的符号链接应放行（realpath 落在白名单内）', () => {
+    const primary = path.join(tmpUserData, 'booksources');
+    fs.mkdirSync(primary, { recursive: true });
+    const link = path.join(tmpUserData, 'alias');
+    fs.symlinkSync(primary, link);
+    expect(resolveSourceDir(tmpUserData, link)).toBe(link);
+  });
+
+  it('userData 本身是符号链接时白名单目录仍应放行（两侧都走 realpath，无假阴性）', () => {
+    const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'srcdir-realroot-'));
+    const alias = path.join(tmpUserData, 'alias-userdata');
+    fs.symlinkSync(realRoot, alias);
+    const primary = path.join(alias, 'booksources');
+    try {
+      expect(resolveSourceDir(alias, primary)).toBe(primary);
+      expect(resolvePath(alias, 'a.js', primary)).toBe(path.join(primary, 'a.js'));
+      // 反向：真实路径作 userData、别名路径作 sourceDir，同样放行
+      expect(resolveSourceDir(realRoot, primary)).toBe(primary);
+    } finally {
+      fs.rmSync(realRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('booksources 被换成指向「名字以 userData 为前缀的同级目录」的符号链接时应拒绝（段边界）', () => {
+    const evil = `${tmpUserData}-evil`;
+    fs.mkdirSync(evil, { recursive: true });
+    const link = path.join(tmpUserData, 'booksources');
+    fs.symlinkSync(evil, link);
+    try {
+      expect(resolveSourceDir(tmpUserData, link)).toBeNull();
+      expect(resolvePath(tmpUserData, 'x.js', link)).toBeNull();
+      expect(resolveDir(tmpUserData, link)).toBeNull();
+    } finally {
+      fs.rmSync(evil, { recursive: true, force: true });
+    }
+  });
+
+  it('白名单目录本身被换成指向外部的符号链接时应拒绝（第二道判定）', () => {
+    const link = path.join(tmpUserData, 'booksources');
+    fs.symlinkSync(outside, link);
+    expect(resolveSourceDir(tmpUserData, link)).toBeNull();
+    expect(resolvePath(tmpUserData, 'x.js', link)).toBeNull();
+    expect(resolveJsonPath(tmpUserData, 'x.json', link)).toBeNull();
+    expect(resolveDir(tmpUserData, link)).toBeNull();
   });
 
   it('userData 外的绝对路径应拒绝（read / delete / save 全链路）', () => {
@@ -459,7 +552,7 @@ describe('通用 channel（read / delete / save-draft）迁 safeHandle 后', () 
   let handlers: Map<string, HandlerFn>;
 
   const call = (channel: string, ...args: unknown[]): Promise<unknown> =>
-    Promise.resolve(handlers.get(channel)!({}, ...args));
+    Promise.resolve(handlers.get(channel)!(EVENT, ...args));
 
   beforeEach(() => {
     tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'generic-ipc-userdata-'));

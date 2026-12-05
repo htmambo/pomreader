@@ -1,7 +1,9 @@
 /**
  * IPC 冒烟（真实 Electron + preload + 主进程 handler）—— 验证书源 IPC 链路：
- * sourceDir 白名单（userData 子树 + realpath 防符号链接逃逸）与
- * read/delete/save-draft 迁 safeHandle 后的 valibot 入参校验。
+ * sourceDir 两目录白名单（booksources / booksources_legacy，realpath 相等判定）与
+ * read/delete/save-draft 迁 safeHandle 后的 valibot 入参校验；
+ * 另含 pom:db-request 的 op 白名单（4 个正向 op + destroy 被拒）与
+ * pom:fetch-rendered 的本地 URL 拒绝（SSRF 守卫）。
  *
  * ⚠️ 这是仓库里唯一能真正验证到 Electron 主进程 / preload / IPC 的自动化用例
  *    （Playwright e2e 是浏览器模式，window.pomAPI 不存在，见 E2E_PITFALLS P-7/P-8）。
@@ -143,6 +145,9 @@ const DOC = {
       del: !!window.pomAPI?.booksourceDelete,
       draft: !!window.pomAPI?.booksourceSaveDraft,
       saveJson: !!window.pomAPI?.booksourceSaveJson,
+      dbRequest: !!window.pomAPI?.dbRequest,
+      fetchHtml: !!window.pomAPI?.fetchHtml,
+      fetchRendered: !!window.pomAPI?.fetchRendered,
     }));
     record('preload 注入 pomAPI 书源通道', api.read && api.del && api.draft && api.saveJson, api);
 
@@ -200,6 +205,73 @@ const DOC = {
     r = await page.evaluate(() => window.__call(() => window.pomAPI.booksourceSaveDraft('draft.json', '{"a":1}')));
     const draftOk = r.ok && fs.existsSync(path.join(profile, 'booksources_drafts', 'draft.json'));
     record('save-draft：写入 booksources_drafts', draftOk, r);
+
+    // 9. S8 两目录白名单：userData 内但非白名单的目录一律拒绝（含白名单的子目录）
+    for (const [label, dir] of [
+      ['userData 根目录', profile],
+      ['userData 内其它子目录', path.join(profile, 'Local Storage')],
+      ['booksources 的子目录', path.join(mainDir, 'nested')],
+      ['booksources_legacy 的子目录', path.join(legacyDir, 'nested')],
+    ]) {
+      r = await page.evaluate((d) => window.__call(() => window.pomAPI.booksourceRead('old.js', d)), dir);
+      record(`read：${label}（非白名单）被拒`, !r.ok && /sourceDir/.test(r.msg || ''), r);
+    }
+
+    // 10. pom:db-request：4 个白名单 op 正向 + destroy 被 schema 拒（S1）
+    const dbReady = !!api.dbRequest;
+    record('preload 注入 pomAPI.dbRequest', dbReady, { dbRequest: dbReady });
+    if (dbReady) {
+      r = await page.evaluate(() =>
+        window.__call(() => window.pomAPI.dbRequest('put', [{ _id: 'smoke:1', type: 'smoke', v: 1 }])),
+      );
+      record('db-request put：写入成功', r.ok && r.value?.ok === true, r);
+
+      r = await page.evaluate(() => window.__call(() => window.pomAPI.dbRequest('get', ['smoke:1'])));
+      record(
+        'db-request get：读回一致',
+        r.ok && r.value?.ok === true && r.value?.result?._id === 'smoke:1',
+        r,
+      );
+
+      r = await page.evaluate(() =>
+        window.__call(() =>
+          window.pomAPI.dbRequest('bulkDocs', [
+            [
+              { _id: 'smoke:2', type: 'smoke' },
+              { _id: 'smoke:3', type: 'smoke' },
+            ],
+          ]),
+        ),
+      );
+      record(
+        'db-request bulkDocs：批量写入 2 条',
+        r.ok && r.value?.ok === true && Array.isArray(r.value?.result) && r.value.result.length === 2,
+        r,
+      );
+
+      r = await page.evaluate(() =>
+        window.__call(() => window.pomAPI.dbRequest('allDocs', [{ keys: ['smoke:1', 'smoke:2'] }])),
+      );
+      record(
+        'db-request allDocs：按 keys 读回 2 行',
+        r.ok && r.value?.ok === true && Array.isArray(r.value?.result?.rows) && r.value.result.rows.length === 2,
+        r,
+      );
+
+      r = await page.evaluate(() => window.__call(() => window.pomAPI.dbRequest('destroy', [])));
+      record('db-request destroy：被 schema 拒（op 白名单）', !r.ok && /invalid args/.test(r.msg || ''), r);
+
+      r = await page.evaluate(() =>
+        window.__call(() => window.pomAPI.dbRequest('bulkDocs', [new Array(50_001).fill({ _id: 'x' })])),
+      );
+      record('db-request bulkDocs：超 50k 条被 schema 拒', !r.ok && /invalid args/.test(r.msg || ''), r);
+    }
+
+    // 11. SSRF 守卫：本地 URL 在 fetch-html / fetch-rendered 两侧都被拒（不发起加载）
+    r = await page.evaluate(() => window.__call(() => window.pomAPI.fetchHtml('http://127.0.0.1:8080/x')));
+    record('fetch-html：本地 URL 返回 invalid-url', r.ok && r.value?.error === 'invalid-url', r);
+    r = await page.evaluate(() => window.__call(() => window.pomAPI.fetchRendered('http://127.0.0.1:8080/x')));
+    record('fetch-rendered：本地 URL 返回 invalid-url', r.ok && r.value?.error === 'invalid-url', r);
   } catch (e) {
     console.log('TEST ERROR:', e.message);
     process.exitCode = 2;

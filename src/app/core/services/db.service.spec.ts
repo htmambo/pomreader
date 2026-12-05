@@ -13,7 +13,7 @@ import { Book } from '../models/book.model';
  *
  * 策略：mock window.pomAPI.dbRequest 走 IPC bridge，让 DbService 走 IpcPouchBackend
  * 而非 PouchDB 直接调用。bridge 内部维护内存 store，模拟 PouchDB allDocs / get /
- * put / bulkDocs / destroy 行为。
+ * put / bulkDocs 行为。
  *
  * IPC 协议：{ result: T } 包装。Renderer 端 ipcRenderer.invoke('pom:xxx', a, b, c)
  * → Main 端 ipcMain.handle 收到 (event, a, b, c) 三个独立参数
@@ -125,9 +125,6 @@ describe('DbService', () => {
           });
           return ok(results);
         }
-        case 'destroy':
-          store.clear();
-          return ok({ ok: true });
         default:
           return fail(500, 'unknown_op', op);
       }
@@ -233,6 +230,45 @@ describe('DbService', () => {
 
     it('空数组 chapterPutMany 应直接返回', async () => {
       await expect(svc.chapterPutMany([])).resolves.toBeUndefined();
+    });
+
+    it('P3：超过 500 条按原始拼接顺序分批写入（每批独立 bulkDocs）', async () => {
+      const chapters = Array.from({ length: 1200 }, (_, i) => makeChapter('b1', i));
+      await svc.chapterPutMany(chapters);
+
+      const chunks = opCalls('bulkDocs').map((c) => c[1][0] as Doc[]);
+      // 1200 章 = 1200 元数据 + 1200 正文 = 2400 条 → 5 批（500×4 + 400）
+      expect(chunks.map((c) => c.length)).toEqual([500, 500, 500, 500, 400]);
+      const flat = chunks.flat();
+      expect(flat).toHaveLength(2400);
+      // 保序：先全部元数据（index 升序），再全部正文；分批不得按类别重分组或打乱
+      expect(flat[0]._id).toBe(`chapter:b1${SEP}0`);
+      expect(flat[1199]._id).toBe(`chapter:b1${SEP}1199`);
+      expect(String(flat[1200]._id)).toContain('body');
+      expect(flat.filter((d) => !String(d._id).includes('body'))).toHaveLength(1200);
+      expect(await svc.chapterAll('b1')).toHaveLength(1200);
+    });
+
+    it('P3：某批出现 fatal 不中止后续批次，循环结束后统一抛出', async () => {
+      const chapters = Array.from({ length: 600 }, (_, i) => makeChapter('b1', i));
+      let bulkCall = 0;
+      bridge.dbRequest.mockImplementation(async (op: string, args: unknown[]) => {
+        if (op === 'bulkDocs') {
+          bulkCall++;
+          if (bulkCall === 1) {
+            const docs = args[0] as Doc[];
+            const result = (await defaultImpl(op, args)) as { result: Doc[] };
+            // 该批第一条改成非 409 致命错误（409 属幂等成功，不触发抛出）
+            result.result[0] = { error: true, status: 500, name: 'boom', id: docs[0]._id };
+            return result;
+          }
+        }
+        return defaultImpl(op, args);
+      });
+
+      await expect(svc.chapterPutMany(chapters)).rejects.toThrow(/chapter bulk write failed/);
+      // 600 章 = 1200 条 → 3 批；第一批 fatal 后仍执行后两批
+      expect(bulkCall).toBe(3);
     });
 
     it('chapterGet 应返回单个章节', async () => {
@@ -1128,23 +1164,7 @@ describe('DbService', () => {
     });
   });
 
-  describe('destroy / seedIfEmpty', () => {
-    it('destroy 应清空全部数据', async () => {
-      await svc.bookPut(makeBook({ id: 'b1' }));
-      await svc.chapterPutMany([makeChapter('b1', 0)]);
-      await svc.destroy();
-      expect(await svc.bookAll()).toHaveLength(0);
-      expect(await svc.chapterAll('b1')).toHaveLength(0);
-    });
-
-    it('destroy IPC 失败应抛出', async () => {
-      bridge.dbRequest.mockImplementationOnce(async () => ({
-        ok: false,
-        error: { status: 500, name: 'io_error', message: 'destroy fail' },
-      }));
-      await expect(svc.destroy()).rejects.toMatchObject({ status: 500 });
-    });
-
+  describe('seedIfEmpty', () => {
     it('seedIfEmpty 应为 no-op 并返回 seeded:false', async () => {
       await expect(svc.seedIfEmpty()).resolves.toEqual({ seeded: false, bookCount: 0 });
     });
@@ -1181,7 +1201,6 @@ describe('DbService 浏览器后端动态加载', () => {
       get = vi.fn(async () => ({}));
       put = vi.fn(async () => ({ ok: true, id: 'x', rev: '1-x' }));
       bulkDocs = vi.fn(async () => []);
-      destroy = vi.fn(async () => {});
     }
     return new FakePouch('pomreader') as unknown as Awaited<ReturnType<BrowserLoader>>;
   }
@@ -1205,19 +1224,6 @@ describe('DbService 浏览器后端动态加载', () => {
 
     expect(ctor).toHaveBeenCalledTimes(1);
     expect(ctor).toHaveBeenCalledWith('pomreader');
-  });
-
-  it('浏览器后端 destroy 后应丢弃已销毁实例并重新打开', async () => {
-    const ctor = vi.fn();
-    const backend = new BrowserPouchBackend(async () => fakeDb(ctor));
-    await backend.allDocs({});
-    expect(ctor).toHaveBeenCalledTimes(1);
-
-    // 销毁后的实例不可复用：后端须丢弃缓存，下次调用重新打开同名空库
-    await backend.destroy();
-    await backend.allDocs({});
-    expect(ctor).toHaveBeenCalledTimes(2);
-    expect(ctor).toHaveBeenLastCalledWith('pomreader');
   });
 
   it('浏览器后端模块加载失败应沿 Promise 链传播', async () => {

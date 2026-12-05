@@ -13,6 +13,18 @@
 
 ## Completed Tasks (Archive)
 
+### 2026-12
+
+- ✅ [安全与性能加固（2026-12 审计整改）](Archive/2026-12/2026-12-05-SECURITY_PERF_HARDENING_PLAN.md) — Completed 2026-12-05
+  - 范围：2026-12-05 静态审计（无高危）转出的 15 项整改，5 个里程碑 A IPC 加固 / B 运行时加固 / C 网络面 / D 打包 / E 性能；4 项架构级改造（DNS rebinding 彻底闭合、规则引擎 Worker 隔离、asar 完整性 fuses、electron-builder 大版本升级）只做缓解并记录残余风险
+  - 安全：`pom:db-request` 等 10 个裸 IPC 通道收口（valibot schema + trusted-sender 守卫 + 子 frame 拒绝）；DB `destroy` 能力端到端删除（零生产调用方的清库原语）；书源 `sourceDir` 从「userData 子树」收紧为「booksources / booksources_legacy 两目录 realpath 相等 + 目录自身仍在 userData 内」；zip 自动导入改有界解压（`zlib.inflateRawSync` maxOutputLength）；权限锁覆盖动态 session + webview partition 白名单；主窗口显式 sandbox；DNS 预解析私网复核（fail-open）；正则 ReDoS 护栏扩展（外层无界量词 + 内层无界量词，含可证线性的定界豁免）；Legado 订阅改走 IPC；生产 CSP `connect-src` 收紧为 `'self' file:`；Electron fuses 三项关闭
+  - 性能：封面视口驱动解析（IntersectionObserver + 竞态代币守卫）；阅读器滚动模式 `content-visibility:auto`（显式排除翻页模式）；`chapterPutMany` 保序分批 500 条/批（fatal 不中止后续批）；封面缓存 256MB 配额 + 最旧优先淘汰（10 分钟保护窗口 + 单飞 + dirty 重跑）+ 异步目录统计
+  - 验证：prettier / ESLint 0 问题、双端 tsc 干净、单测 **80 文件 / 1380 用例全绿**、生产构建 + CSP 自检通过、`test:ipc` 真进程冒烟 **27/27**、Playwright e2e **21/21**
+  - 外部审查：里程碑 A 3 轮 APPROVED、B 3 轮 APPROVED（两次抓获 S4 豁免的真实指数级回溯漏洞）、C/D/E 2 轮 APPROVED、最终验证审查 APPROVED；需求轮第 3 轮因 MCP 断连未完成，已如实记录
+  - 验证期抓获自身严重缺陷：S1 `DbRequestArgsSchema` 把 `[op, args]` 的 args 数组误当首参 → 所有 allDocs 被误拒（数组自带 `Array.prototype.keys` 函数）、50k 上限失效；**由真进程冒烟抓获**并修复，补 4 组单元测试
+  - 未获 commit 授权：全部改动保留在工作区；回滚快照 `tmp/milestone-*.patch`（累计 diff）
+  - 用户侧验收：真实 dist 启动冒烟（新 fuse）、Windows 路径/大小写、真机 zip 导入、P1–P4 性能前后测量（本次仅单元级正确性）
+
 ### 2026-11
 
 - ✅ [本地 TXT 分章误判修复（正文段落被当作章节标题）](Archive/2026-11/CHAPTER_SPLIT_FALSE_POSITIVE_FIX_PLAN.md) — Completed 2026-11-29

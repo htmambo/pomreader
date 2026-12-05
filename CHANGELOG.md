@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **bookshelf**: 封面改**视口驱动解析** —— 远程 http(s) 封面经 `IntersectionObserver`（rootMargin 200px）门控，视口外卡片停留 skeleton、不发起 IPC 下载；无 IO 环境退化为立即解析；另加竞态代币守卫，换 src 后在途旧请求不再回写
+- **reader**: 滚动模式行元素加 `content-visibility: auto` + `contain-intrinsic-size: auto 1.8em`（选择器显式 `:not(.paged-content)`，**不影响**翻页模式的 scrollWidth 测量分页）
+- **db**: `chapterPutMany` 按原始拼接顺序每 500 条一批 `bulkDocs`（不按类别重分组），每批独立 IPC（各自 5 分钟超时）；某批 fatal 不中止后续批次，循环结束统一抛出
+- **cover**: 封面磁盘缓存新增 256MB 配额 + 最旧优先淘汰（10 分钟写入保护窗口、单飞 + dirty 重跑）；`pom:cover-cache-size` / `-clear` 由同步 `statSync` 递归改 `fs.promises` 异步遍历
+
 - **startup**: 冷启动三处消除（[`docs/Task/Archive/2026-11/PERFORMANCE_OPTIMIZATION_ROUND3_PLAN.md`](docs/Task/Archive/2026-11/PERFORMANCE_OPTIMIZATION_ROUND3_PLAN.md)）—— ① 旧 chapter `_id` 迁移加完成标记，此前**每次冷启动**都要对 `chapter:` 前缀做一次全范围扫描（O(全库章节总数)，20 本 × 751 章 ≈ 15,020 行 id+rev 过桥），现第二次启动扫描次数 1 → 0；② `scanJsonDir` 加 `mtime + size` 缓存（此前每次调用都把全部书源全文重解析一遍，而渲染端有 5 处独立调用它）；③ 存量 JS 书源启动迁移从建窗之前挪到建窗之后（`setImmediate`），渲染进程得以与迁移并行启动，列表与一次性迁移报告两个 IPC 通道以 `migrationDone` 门控保证读到迁移后状态
 - **bundle**: 首屏静态导入拆出 —— `page-header` 的两个导入弹窗改动态 `import()`，万能搜索外壳改 `@defer (when searchVisited())`（一次性信号 → 块只创建一次、永不销毁，webview 保活语义不变）。20 款内置封面 SVG 模板等业务链离开首屏：main chunk **434.39 kB → 272.58 kB（-37.3%）**，Initial total 1.46 MB → 1.25 MB，transfer 307.60 kB → 260.02 kB
 - **net**: 重定向链超时预算累计化 —— 此前每跳递归各自新建一个计时器，预算不累计，最坏 4×timeout：书源代理声明 15s 实为 60s、auto-import 声明 60s 实为 240s；现整条链共享一个绝对 deadline。**行为变更提示**：这会让总耗时超过声明值的书源从「挂 60s」变为「15s 正确失败」—— 是让实现符合既有声明，而非收紧配额；若有自建书源依赖超长跳转链，请相应调高该书源的请求超时或改用更快的源
@@ -27,7 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **reader**: 阅读页目录面板排版成本减 64% —— 目录条目文案改为 computed 预计算（此前每章每轮变更检测一次函数调用），`.catalog-item` 加 `content-visibility: auto` + `contain-intrinsic-size: auto 40px`，视口外条目跳过 layout / paint。Chromium 实测（3000 条目 / 双列，7 次中位数）：强制同步布局 **51 ms → 18.3 ms**，scrollHeight 与条目高度逐字一致（无滚动条变化、无跳动）。**DOM 节点数不变** —— 省的是排版与绘制成本
 - **bookshelf**: 排序的中文书名比较改用模块级缓存的 `Intl.Collator`（此前每次比较都走一遍 locale 感知路径），排序结果与 `localeCompare(x, 'zh-Hans-CN')` 逐字等价
 
+### Changed
+
+- **ipc**: 本次收口的通道非法入参由「未定义行为」变为抛出 `IpcValidationError`（`[channel] invalid args: …`）
+- **book-source**: 命中「外层无界量词 + 内层无界量词」的正则规则现在在**规则编译期**报 `正则存在灾难性回溯风险：<field>`（UI 已有错误呈现）；受影响规则需改写（如去掉外层量词），不做导入期整包拒绝
+- **csp**: 生产产物 `connect-src 'self' file:` —— 渲染进程不再直连远端；仅浏览器降级路径（无 `window.pomAPI`）仍走 `fetch()`
 ### Removed
+
+- **db**: 删除 `DbService.destroy` / `PouchBackend.destroy`（详见下方 Security 段；零生产调用方，留痕见 `docs/CONVENTIONS.md` §exceptions）
 
 - **book-source**: 删除 JSON 书源「伪流式」列表死通道（IPC `pom:booksource-list-json-streaming` + 批次事件 `pom:booksource-json-batch` + preload `booksourceListJsonStreaming` + 对应 schema 与常量）—— 名不副实（先做全量 `scanJsonDir`、只把发送分批）且零生产消费方（`rg` 全仓仅命中 preload 自身与其 spec）。留痕见 `docs/CONVENTIONS.md` §exceptions
 - **book-source (P4)**: 删除 JS 沙箱书源链路（书源纯 JSON 化完成；回滚需从 tag 恢复）—— 整目录 `core/book-source/js-source/`（sandbox.service / sandbox.worker / js-source.adapter / worker-pool / multi-mirror，约 2200 实现 + 2900 spec 行）+ `smart-rules.ts` 的 `generateSourceCode` 代码生成段 + 运行时开关 `pom.bookSource.engine`（`feature-flag.ts`、registry 的 `registerJsAdapter`/`loadAllJsAdapters`、列表页顶栏引擎分段控件）+ `build:worker` 脚本与 `src/assets/sandbox.worker.js` 产物 + `.js` 专属 IPC channel（`pom:booksource-list` / `-list-streaming` / `-toggle` / `-save` 及对应 preload 暴露）+ `electron/ipc/booksource-meta.ts` 的 `scanDir`（`parseHeaderMeta` 迁入 `booksource-migrate.ts`，启动迁移保留）；P1 差分测试（`diff-test.spec.ts` + `fixtures/html/` + `worker-stub.ts`）随对照组消亡一并删除，迁移 spec 在用的 3 个 `.js` 样本保留于 `fixtures/booksources/`。CF 过盾改由 RuleEngineService 直调 `CfPromptService.prompt()`（`SandboxService.cfChallengeHook` 静态钩子不再存在）
@@ -35,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **core/services**: 删除 `source-health.service.ts` + 其 spec（P4 删沙箱链路后该服务零生产消费方，仅被自身 spec 引用；`rg "SourceHealthService" src/ electron/` 命中仅 spec 一处）。留痕见 `docs/CONVENTIONS.md` §exceptions
 
 ### Security
+
+- **ipc（2026-12 审计整改）**: 10 个裸 `ipcMain.handle` 通道收口 —— `pom:db-request` / `pom:fetch-rendered` / `pom:cf-pass-manual` / `pom:cover-resolve-cache` / `-size` / `-clear` / `pom:booksource-http-proxy` / `pom:auto-import-from-url` / `-read-text` 全部改为 `safeHandleWithMeta`（valibot 入参 schema，含 op picklist、URL/header/body 长度与 50k 文档上限）+ **可信发送方守卫**（新模块 `electron/ipc/trust.ts`，只接受主窗口 webContents 的主 frame；未登记 getter / 窗口已销毁 / 子 frame / 缺 `senderFrame` 一律拒绝，fail-closed）
+- **db**: 删除书库 `destroy` 能力（`PouchBackend.destroy` / `IpcPouchBackend.destroy` / `BrowserPouchBackend.destroy` / `DbService.destroy` + 隐藏 DB 窗口 op 白名单）—— 渲染端零生产调用方，保留只会让被注入脚本的渲染进程多一条不可逆清库原语；op 清单抽为 `electron/db/db-ops.ts` 单一真相源。留痕见 `docs/CONVENTIONS.md` §exceptions
+- **book-source**: `sourceDir` 白名单由「userData 子树内任意目录」收紧为「realpath 恰好等于 `<userData>/booksources` 或 `<userData>/booksources_legacy`，且该目录自身仍在 userData 真实路径内」—— 堵住渲染进程借 read/delete/save-json 读写 userData 内其它文件（Local Storage / Cookies 等）的提权原语
+- **auto-import**: zip 自动导入改**有界解压**（`electron/ipc/zip-entry.ts`）：`entry.getData()` 全量解压 → `zlib.inflateRawSync(raw, { maxOutputLength })`，header 声明限流 + 解压后长度复核，stored/加密/未知 method 各有明确语义，不再回落无界路径
+- **electron**: 权限收口覆盖**动态创建**的 session（`app.on('session-created')`）；`will-attach-webview` 新增 partition 白名单（仅 `persist:fetch` 或未指定）；主窗口显式 `sandbox: true`；打包翻转三个 node 逃逸 fuse（`runAsNode` / `enableNodeCliInspectArguments` / `enableNodeOptionsEnvironmentVariable`，经 electron-builder 原生 `build.electronFuses`）
+- **net**: 出网前 DNS 预解析私网复核（`assertPublicHostResolution`，lookup 失败 fail-open，走代理时跳过）—— **缩小**而非闭合 DNS rebinding 窗口，残余风险见任务归档文档；Legado 订阅抓取在 Electron 内改走 `booksource-http-proxy` IPC（此前直接 `fetch()`，绕过 SSRF 守卫与大小上限）；生产 CSP `connect-src` 收紧为 `'self' file:`（dev 不变）
+- **book-source**: 正则静态护栏扩展 —— 外层无界量词 + 组体内层无界量词（任意深度）一律拒绝，仅保留可证线性的「否定字符类 + 强制定界字面量」豁免（`(?:<[^>]+>)*` 等 DEFAULT_PATTERNS 与 Legado 常用形态不受影响）
 
 - **deps**: Angular 全家桶 22.2.0 → **22.2.6**（`@angular/cdk` 同步至 22.2.7）—— 修掉两个 high 级漏洞：① `@angular/router` DoS（GHSA：SSR 空路径 outlet 路由匹配 + RouterLink 查询参数滞留，影响范围 `>=22.0.0 <22.2.1`，原锁定版本正好落在漏洞区间内）；② `zod <4.6.6` 内存耗尽 DoS（位于 `@angular/forms/node_modules/zod` 嵌套陈旧副本，随 Angular 升级同步消除）。`npm audit --omit=dev` 现仅剩 `pouchdb-browser` 传递的 `uuid` moderate（修复需降级 pouchdb major，**不处理**）
 

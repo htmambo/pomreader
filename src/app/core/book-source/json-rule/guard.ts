@@ -181,6 +181,182 @@ function quantifierAfter(pattern: string, closeIndex: number): boolean {
   return false;
 }
 
+// ── S4：外层无界量词 + 组体内层无界量词（任意深度）─────────────────────────
+
+function isHexDigit(ch: string | undefined): boolean {
+  return ch !== undefined && /^[0-9a-fA-F]$/.test(ch);
+}
+
+/**
+ * 扫描 body 是否存在**无界量词**（`+` / `*` / `{n,}`）。
+ *
+ * 镜像 V8 **non-u** 解析口径（Annex B：\u 后跟非 4 个 hex 时退化为 identity escape，
+ * 其后的 {2,} 仍是量词 —— 已实测该形态可编译）：
+ * - `\u` 仅在后跟**恰好 4 个 hex** 时消费 4 字符、`\x` 仅在后跟恰好 2 个 hex 时消费 2 字符；
+ *   否则按 identity-escape 只消费 1 个字符，其后的 `{...}` 按量词判定
+ * - 字符类 `[...]` 整体跳过（含类内转义）
+ * - `{n}` / `{n,m}` / `{,}` / `{,m}` / `{x}` 是有界量词或字面量，不算；
+ *   且字面 `{` 之后的字符仍按正常解析（V8 里 `a{b+}` 的 `b+` 确实是量词），不跳过括号内容
+ */
+function hasUnboundedQuantifier(body: string): boolean {
+  let inClass = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inClass) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '\\') {
+      if (
+        body[i + 1] === 'u' &&
+        isHexDigit(body[i + 2]) &&
+        isHexDigit(body[i + 3]) &&
+        isHexDigit(body[i + 4]) &&
+        isHexDigit(body[i + 5])
+      ) {
+        i += 5; // \uXXXX
+      } else if (body[i + 1] === 'x' && isHexDigit(body[i + 2]) && isHexDigit(body[i + 3])) {
+        i += 3; // \xXX
+      } else {
+        i += 1; // identity escape：只消费被转义的那一个字符
+      }
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === '+' || ch === '*') return true;
+    if (ch === '{' && /^\{\d+,\}/.test(body.slice(i))) return true;
+  }
+  return false;
+}
+
+/**
+ * 定界豁免（S4 的唯一放行口）：组体是一条**无嵌套组、无顶层 `|`** 的线性序列，
+ * 且其中每个无界量词都形如「**否定字符类** + 紧随其后的**被排除字面量**」。
+ *
+ * 为什么这种形态是线性的（而不是灾难性回溯）：以 `(?:<[^>]+>)*` 为例，
+ * 内层 `[^>]+` **不可能**吞掉定界符 `>`，每次外层迭代的边界被 `>` 钉死，
+ * 不存在「一段文本在多次迭代间有多种切分」的歧义 —— 而这正是嵌套量词爆炸的根因。
+ * 反之 `(a+?b)+` 里内层原子 `a` 不是否定字符类，跨迭代切分有歧义（实测二次增长），必须拒。
+ *
+ * 这条豁免是为存量兼容保留的：`(?:<[^>]+>)*` 是 DEFAULT_PATTERNS.bookAuthorPattern /
+ * bookCategoryPattern 与 Legado 书源的常用写法（smart-rules.ts:128,131、
+ * legado-translator.ts:105,110），一刀切拒绝会让默认规则与大量存量书源直接编译失败。
+ * 判定保守：字符类内含转义或范围（`-`）、或定界符不是普通字面量时一律不豁免。
+ */
+function isLinearlyDelimitedBody(body: string): boolean {
+  /** 上一个原子的信息（只有否定字符类参与豁免） */
+  let prevNegatedClass: string | null = null;
+  /** 上一个原子是否带无界量词、正在等待定界字面量 */
+  let pendingDelimiter = false;
+  let sawUnbounded = false;
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+
+    // 待判定的定界符：必须是普通字面量，且被上一个否定字符类排除
+    if (pendingDelimiter) {
+      if (!prevNegatedClass) return false;
+      if ('\\[]()|.*+?{^$'.includes(ch)) return false; // 非普通字面量 → 不豁免
+      const inner = prevNegatedClass.slice(2, -1); // 去掉 '[^' 与 ']'
+      if (inner.includes('\\') || inner.includes('-')) return false; // 转义/范围 → 保守不豁免
+      if (!inner.includes(ch)) return false; // 定界符可被内层吞掉 → 切分有歧义
+      // 定界符**必须恰好出现一次**：任何后续量词（`?` / `*` / `+` / `{...}`）都会破坏
+      // 线性不变量。实测：`^(?:[^a]+a?)*z` 对 'b'.repeat(n)+'c' 是指数级
+      // （n=20 → 7ms，n=22 → 28ms，每 +2 翻 4 倍），而 `^(?:[^a]+a)*z` 对 10 万字符是 0ms。
+      // 定界符可选时每次迭代退化为「一段非 a 游程」，外层 * 会枚举全部 2^(n-1) 种切分。
+      const after = body[i + 1];
+      if (after === '?' || after === '*' || after === '+' || after === '{') return false;
+      pendingDelimiter = false;
+      prevNegatedClass = null;
+      continue; // 定界字面量本身不允许再带量词（上面已判）
+    }
+
+    if (ch === '(' || ch === ')' || ch === '|') return false; // 嵌套组 / 分支 → 不做定界分析
+
+    if (ch === '\\') {
+      // 转义原子：不参与豁免，但也不能打断判定（有界重复仍允许）
+      if (
+        body[i + 1] === 'u' &&
+        isHexDigit(body[i + 2]) &&
+        isHexDigit(body[i + 3]) &&
+        isHexDigit(body[i + 4]) &&
+        isHexDigit(body[i + 5])
+      ) {
+        i += 5;
+      } else if (body[i + 1] === 'x' && isHexDigit(body[i + 2]) && isHexDigit(body[i + 3])) {
+        i += 3;
+      } else {
+        i += 1;
+      }
+      // 转义原子后的**任何**量词都不豁免（可选/区间量词同样造成跨迭代切分歧义）
+      if (body[i + 1] !== undefined && '?*+{'.includes(body[i + 1]!)) return false;
+      prevNegatedClass = null;
+      continue;
+    }
+
+    if (ch === '[') {
+      // 解析整个字符类
+      let j = i + 1;
+      const negated = body[j] === '^';
+      if (negated) j++;
+      while (j < body.length) {
+        if (body[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (body[j] === ']') break;
+        j++;
+      }
+      if (j >= body.length) return false; // 未闭合字符类 → 交给 RegExp 报错，不豁免
+      const classText = body.slice(i, j + 1);
+      i = j;
+      const q = body[i + 1];
+      const unbounded = q === '+' || q === '*';
+      if (unbounded) {
+        sawUnbounded = true;
+        if (!negated) return false; // 只有否定字符类可豁免
+        prevNegatedClass = classText;
+        pendingDelimiter = true;
+        i++; // 跳过 + / * 本身
+      } else if (q !== undefined && '?{'.includes(q)) {
+        return false; // 字符类后的 ? / {…}（含 {n,}）一律不豁免
+      } else {
+        prevNegatedClass = null;
+      }
+      continue;
+    }
+
+    // 普通字面量 / `.` / 锚点原子：后跟任何量词都不豁免
+    if (ch === '.' || ch === '^' || ch === '$') {
+      const q = body[i + 1];
+      if (q !== undefined && '?*+{'.includes(q)) return false;
+      prevNegatedClass = null;
+      continue;
+    }
+    if (ch === '+' || ch === '*') {
+      // 量词作用于前一个普通字面量（如 a+）：不可豁免
+      return false;
+    }
+    if (ch === '?' || ch === '{') {
+      // 可选 / 区间量词（含字面 `{`）一律不豁免：`(?:a?[^x]+x)*` 这类形态在失败时
+      // 会沿「可选原子是否参与本次迭代」枚举 2^k 条路径（实测指数级）。
+      return false;
+    }
+    prevNegatedClass = null;
+  }
+
+  // 结尾仍在等待定界符（如 `([^"]*)+` 的组体 `[^"]*`）→ 不豁免
+  if (pendingDelimiter) return false;
+  return sawUnbounded;
+}
+
 /**
  * 正则静态风险检查：发现灾难性回溯形态时报错（带字段名）。
  * 只对会被当作正则编译的模式调用（CSS 选择器不要走这里，:nth-child(2n+1) 等会误伤）。
@@ -188,6 +364,10 @@ function quantifierAfter(pattern: string, closeIndex: number): boolean {
 export function assertRegexSafe(field: string, pattern: string): void {
   const stack: number[] = [];
   let inClass = false;
+  const reject = (): never => {
+    const summary = pattern.length > 60 ? `${pattern.slice(0, 60)}…` : pattern;
+    throw new Error(`正则存在灾难性回溯风险：${field}（${summary}）`);
+  };
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
     if (ch === '\\') {
@@ -209,10 +389,13 @@ export function assertRegexSafe(field: string, pattern: string): void {
     if (ch === ')') {
       const open = stack.pop();
       if (open === undefined) continue; // 不配对的 ) 交给 RegExp 编译报错
-      if (quantifierAfter(pattern, i) && isDangerousGroupBody(pattern.slice(open + 1, i))) {
-        const summary = pattern.length > 60 ? `${pattern.slice(0, 60)}…` : pattern;
-        throw new Error(`正则存在灾难性回溯风险：${field}（${summary}）`);
-      }
+      if (!quantifierAfter(pattern, i)) continue;
+      const body = pattern.slice(open + 1, i);
+      // 既有检查：空分支 / 重复分支 / 单原子重复分支
+      if (isDangerousGroupBody(body)) reject();
+      // S4：外层无界量词 + 组体内层无界量词（任意深度）→ 拒绝，除非命中定界豁免
+      const stripped = stripGroupPrefix(body);
+      if (hasUnboundedQuantifier(stripped) && !isLinearlyDelimitedBody(stripped)) reject();
     }
   }
 }

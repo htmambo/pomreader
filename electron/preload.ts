@@ -219,8 +219,9 @@ contextBridge.exposeInMainWorld('pomAPI', {
     ipcRenderer.invoke('pom:auto-import-read-text', txtName),
 
   /**
-   * 书库 DB 操作代理：op ∈ allDocs/get/put/bulkDocs/destroy（隐藏 DB 窗口统一持有 PouchDB，
-   * HMR / dev:file / 打包三种运行方式因此共享同一份书库；详见 electron/db/db-window.ts）。
+   * 书库 DB 操作代理：op ∈ allDocs/get/put/bulkDocs（`destroy` 已于 2026-12-05 移除；
+   * 隐藏 DB 窗口统一持有 PouchDB，HMR / dev:file / 打包三种运行方式因此共享同一份书库；
+   * 详见 electron/db/db-window.ts）。
    * 返回包络 { ok, result|error }，error 保留 PouchDB 的 status/name/message（404/409 语义）
    */
   dbRequest: (

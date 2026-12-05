@@ -18,6 +18,10 @@
  *   `electron` / `dist` / scripts/build-release.sh 都经由它）。漏跑的后果：内联
  *   脚本被 CSP 拦掉 → 样式表停在 `media="print"` → 界面无样式（功能正常）。
  * - `style-src` 不动：Angular 运行时仍会注入 `<style>`，且 CSS 注入风险远低于脚本。
+ * - `connect-src` 收紧为 `'self' file:`（S9）：Electron 里所有出网都走主进程 IPC
+ *   （fetch-html / booksource-http-proxy / 封面 / Legado 订阅），渲染进程不需要直连远端。
+ *   渲染端唯一直接 `fetch()` 远端的是浏览器降级路径（`window.pomAPI` 不存在时）。
+ *   dev（ng serve）不经过本脚本，CSP 保持原样（HMR 仍需 ws:）。
  * - 幂等：重复执行不会累积 hash（先清掉旧的 `'sha256-...'` 再写新的）。
  * - 找不到 CSP meta / 没有 script-src 指令 / 自检不通过 → 退出码 1（构建失败）。
  *
@@ -63,7 +67,14 @@ const directives = csp!
   .map((d) => d.trim())
   .filter(Boolean);
 let touched = false;
+let connectTouched = false;
+/** S9：生产产物的 connect-src 收敛目标（渲染进程不再直连远端，出网全走主进程 IPC） */
+const CONNECT_SRC_PROD = "connect-src 'self' file:";
 const nextDirectives = directives.map((d) => {
+  if (/^connect-src\b/i.test(d)) {
+    connectTouched = true;
+    return CONNECT_SRC_PROD;
+  }
   if (!/^script-src\b/i.test(d)) return d;
   touched = true;
   const tokens = d
@@ -73,6 +84,7 @@ const nextDirectives = directives.map((d) => {
   return ['script-src', ...tokens, ...hashes].join(' ');
 });
 if (!touched) fail('CSP 中没有 script-src 指令');
+if (!connectTouched) fail('CSP 中没有 connect-src 指令');
 
 const nextCsp = nextDirectives.join('; ');
 const nextMeta = metaTag!.replace(CONTENT_RE, () => `content="${nextCsp}"`);
@@ -91,6 +103,15 @@ if (scriptSrc!.includes("'unsafe-inline'")) fail('自检失败：script-src 仍�
 const missing = hashes.filter((h) => !scriptSrc!.includes(h));
 if (missing.length > 0) fail(`自检失败：以下 hash 未写入 CSP → ${missing.join(' ')}`);
 
+// 4) connect-src 自检：必须是精确的 'self' file:，不得残留 ws:/http:/https: 等远端来源
+const connectSrc = afterCsp
+  .split(';')
+  .map((d) => d.trim())
+  .find((d) => /^connect-src\b/i.test(d));
+if (connectSrc !== CONNECT_SRC_PROD) {
+  fail(`自检失败：connect-src 应为 "${CONNECT_SRC_PROD}"，实际为 "${connectSrc ?? '(缺失)'}"`);
+}
+
 console.log(
-  `[csp-hash] ${path.relative(ROOT, INDEX)}：script-src 已移除 'unsafe-inline'，注入 ${hashes.length} 个 sha256`,
+  `[csp-hash] ${path.relative(ROOT, INDEX)}：script-src 已移除 'unsafe-inline'，注入 ${hashes.length} 个 sha256；connect-src 已收紧为 'self' file:`,
 );

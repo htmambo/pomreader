@@ -10,6 +10,8 @@
  * 因此这里统一解析为字节序列再判定。
  */
 
+import * as dns from 'dns/promises';
+
 function parseIPv4(host: string): number[] | null {
   const parts = host.split('.');
   if (parts.length !== 4) return null;
@@ -113,4 +115,40 @@ export function isPrivateHost(host: string): boolean {
   if (v6) return isPrivateIPv6(v6);
 
   return false;
+}
+
+/* ── S3：DNS 预解析私网复核 ─────────────────────────────────────────── */
+
+/** lookup 失败是否已告警过（按 hostname 去重，避免日志刷屏） */
+const dnsWarnedHosts = new Set<string>();
+
+/**
+ * 把 hostname 预解析成地址后逐个过 `isPrivateHost`（25 例实测已证明它对裸 IP 字面量判定正确）。
+ *
+ * - 任一地址是私网 / loopback / link-local → 抛 `invalid-url`（与既有 SSRF 错误语义一致）
+ * - lookup 失败 → **fail-open**（DNS 故障不应阻断取书），按 hostname 只告警一次
+ * - 空 hostname / 字面量私网 IP → 直接抛，无需查 DNS
+ *
+ * 残余风险（已知并接受）：预解析**缩小**而非闭合 DNS rebinding 窗口 —— lookup 与真正 connect
+ * 之间仍有 TOCTOU；`loadURL` 路径的 DNS 由 Chromium 自行解析。彻底闭合需要「按已校验 IP 直连
+ * + Host 头」，而 `net.request` 不支持该组合，属架构级改造。
+ */
+export async function assertPublicHostResolution(hostname: string): Promise<void> {
+  if (!hostname || isPrivateHost(hostname)) throw new Error('invalid-url');
+
+  let addresses: { address: string }[];
+  try {
+    // lookup 走系统解析器（含 /etc/hosts），与 Chromium 实际取到的地址最接近
+    addresses = await dns.lookup(hostname, { all: true, verbatim: true });
+  } catch (e) {
+    if (!dnsWarnedHosts.has(hostname)) {
+      dnsWarnedHosts.add(hostname);
+      console.warn(`[net-guard] DNS 预解析失败，跳过私网复核（fail-open）: ${hostname}`, e);
+    }
+    return;
+  }
+
+  for (const { address } of addresses) {
+    if (isPrivateHost(address)) throw new Error('invalid-url');
+  }
 }

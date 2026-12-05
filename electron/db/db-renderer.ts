@@ -12,11 +12,15 @@
  */
 import { ipcRenderer } from 'electron';
 import PouchDB from 'pouchdb-browser';
+import { DB_OPS } from './db-ops';
 
 const DB_NAME = 'pomreader';
 
-/** 允许渲染端调用的 PouchDB 方法白名单（渲染端 DbService 只用这 5 个） */
-const ALLOWED_OPS = new Set(['allDocs', 'get', 'put', 'bulkDocs', 'destroy']);
+/** 允许渲染端调用的 PouchDB 方法白名单（渲染端 DbService 只用这 4 个）。
+ *  清单本身来自 `./db-ops`（与 IPC schema 的 picklist 同一份真相源，防漂移）。
+ *  `destroy` 已于 2026-12-05 移除：它销毁的是**整个数据库**，而渲染端零生产调用方
+ *  （`DbService.destroy` 同批删除），保留只会让「渲染进程被注入脚本」多一条不可逆清库原语。 */
+const ALLOWED_OPS = new Set<string>(DB_OPS);
 
 interface DbExecPayload {
   id: number;

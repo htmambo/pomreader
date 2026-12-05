@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { isPrivateHost } from './net-guard';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { isPrivateHost, assertPublicHostResolution } from './net-guard';
+
+vi.mock('dns/promises', () => ({ lookup: vi.fn() }));
+import { lookup } from 'dns/promises';
 
 /**
  * isPrivateHost spec — SSRF 防护（electron 主进程共用）
@@ -135,5 +138,55 @@ describe('isPrivateHost', () => {
     it('6to4 内嵌公网 IPv4', () => {
       expect(isPrivateHost('[2002:808:808::]')).toBe(false);
     });
+  });
+});
+
+/* ── S3：DNS 预解析私网复核（lookup 全部 stub，不打真实网络） ── */
+
+describe('assertPublicHostResolution', () => {
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.mocked(lookup).mockReset();
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined) as never;
+  });
+
+  afterEach(() => {
+    (warnSpy as unknown as { mockRestore: () => void }).mockRestore();
+  });
+
+  it('全部公网地址应放行', async () => {
+    vi.mocked(lookup).mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+    ] as never);
+    await expect(assertPublicHostResolution('example.com')).resolves.toBeUndefined();
+    expect(lookup).toHaveBeenCalledWith('example.com', { all: true, verbatim: true });
+  });
+
+  it('混合应答（一公网一私网）应拒绝', async () => {
+    vi.mocked(lookup).mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+      { address: '127.0.0.1', family: 4 },
+    ] as never);
+    await expect(assertPublicHostResolution('rebind.example.com')).rejects.toThrow('invalid-url');
+  });
+
+  it('IPv6 私网（unique-local / link-local）应答同样拒绝', async () => {
+    vi.mocked(lookup).mockResolvedValue([{ address: 'fd00::1', family: 6 }] as never);
+    await expect(assertPublicHostResolution('v6.example.com')).rejects.toThrow('invalid-url');
+  });
+
+  it('字面量私网 IP 直接拒绝，不发起 lookup', async () => {
+    await expect(assertPublicHostResolution('127.0.0.1')).rejects.toThrow('invalid-url');
+    await expect(assertPublicHostResolution('')).rejects.toThrow('invalid-url');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('lookup 失败应 fail-open（放行）并按 hostname 只告警一次', async () => {
+    vi.mocked(lookup).mockRejectedValue(new Error('ENOTFOUND') as never);
+    await expect(assertPublicHostResolution('offline.example.com')).resolves.toBeUndefined();
+    await expect(assertPublicHostResolution('offline.example.com')).resolves.toBeUndefined();
+    expect(lookup).toHaveBeenCalledTimes(2);
   });
 });

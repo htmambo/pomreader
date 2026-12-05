@@ -11,9 +11,11 @@
  */
 import { BrowserWindow, IpcMain } from 'electron';
 import { URL } from 'url';
-import { isPrivateHost } from './net-guard';
+import { isPrivateHost, assertPublicHostResolution } from './net-guard';
 import { FETCH_PARTITION, getUA } from './fetch-session';
 import { extractRenderedHtml, guardRemoteNavigation, waitForPageCleared } from './render-handler';
+import { CfPassManualArgsSchema, safeHandleWithMeta } from './schema';
+import { TRUSTED_SENDER_OPTION } from './trust';
 
 const MANUAL_PASS_TIMEOUT_MS = 120000;
 const LOAD_TIMEOUT_MS = 20000;
@@ -61,6 +63,13 @@ export function isCfChallenge(
  */
 export async function cfPassManual(rawUrl: string, parent: BrowserWindow): Promise<string | null> {
   if (!isValidFetchUrl(rawUrl)) return null;
+
+  // S3：DNS 预解析私网复核（loadURL 前；lookup 失败 fail-open，见 net-guard.ts）
+  try {
+    await assertPublicHostResolution(new URL(rawUrl).hostname);
+  } catch {
+    return null;
+  }
 
   const win = new BrowserWindow({
     width: 1000,
@@ -122,9 +131,16 @@ export function registerCfGuardHandler(
   ipcMain: IpcMain,
   getMainWindow: () => BrowserWindow | null,
 ): void {
-  ipcMain.handle('pom:cf-pass-manual', async (_e, rawUrl: string) => {
-    const parent = getMainWindow();
-    if (!parent) return null;
-    return cfPassManual(rawUrl, parent);
-  });
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:cf-pass-manual',
+    'CfPassManualArgsSchema',
+    CfPassManualArgsSchema,
+    async (_e, [rawUrl]) => {
+      const parent = getMainWindow();
+      if (!parent) return null;
+      return cfPassManual(rawUrl, parent);
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 }

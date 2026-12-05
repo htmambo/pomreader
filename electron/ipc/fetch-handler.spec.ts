@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import iconv from 'iconv-lite';
 
+// S3：DNS 预解析复核在本文件一律走 stub（公网地址），不打真实网络
+vi.mock('dns/promises', () => ({
+  lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+}));
+
 /**
  * fetch-handler spec — registerFetchHandler 的 4 个 channel 端到端契约
  *
@@ -98,6 +103,13 @@ vi.mock('./render-handler', () => ({
 
 import { net } from 'electron';
 import { registerFetchHandler } from './fetch-handler';
+import { setTrustedMainWindow } from './trust';
+
+/** 可信发送方（IPC 调用方守卫）：mock 事件必须带匹配的 sender + 主 frame */
+const MAIN_FRAME = { id: 'main-frame' };
+const SENDER = { id: 1, mainFrame: MAIN_FRAME } as const;
+const EVENT = { sender: SENDER, senderFrame: MAIN_FRAME };
+setTrustedMainWindow(() => ({ webContents: SENDER }) as never);
 import { registeredSchemas, IpcValidationError } from './schema';
 import { defaultUA, setFetchUA } from './fetch-session';
 import { cfFetchHtmlHidden } from './render-handler';
@@ -115,7 +127,7 @@ function makeIpcMainMock(): {
     invoke: (channel: string, ...args: unknown[]) => {
       const entry = handlers.find((h) => h.channel === channel);
       if (!entry) throw new Error(`no handler for ${channel}`);
-      return Promise.resolve(entry.handler({}, ...args));
+      return Promise.resolve(entry.handler(EVENT, ...args));
     },
   };
 }
@@ -266,6 +278,32 @@ describe('pom:set-webview-encoding', () => {
       out = r;
     });
     expect(out).toEqual({});
+  });
+
+  it('同一 session 重复设置只注册一次监听器，且监听器读最新 mode', async () => {
+    await ipc.invoke('pom:set-webview-encoding', 'session-3', 'gbk');
+    await ipc.invoke('pom:set-webview-encoding', 'session-3', 'utf-8');
+    const stub = sessionStubs.get('persist:session-3')!;
+    expect(stub.webRequest?.onHeadersReceived).toHaveBeenCalledTimes(1);
+
+    const [, listener] = stub.webRequest!.onHeadersReceived.mock.calls[0] as unknown as [
+      unknown,
+      (d: { responseHeaders?: Record<string, string[]> }, cb: (r: unknown) => void) => void,
+    ];
+    let out: { responseHeaders?: Record<string, string[]> } = {};
+    listener({ responseHeaders: { 'content-type': ['text/html'] } }, (r) => {
+      out = r as { responseHeaders?: Record<string, string[]> };
+    });
+    expect(out.responseHeaders?.['content-type']).toEqual(['text/html; charset=utf-8']);
+
+    // 再切回 auto：监听器不再重注册，回调空对象
+    await ipc.invoke('pom:set-webview-encoding', 'session-3', 'auto');
+    expect(stub.webRequest?.onHeadersReceived).toHaveBeenCalledTimes(1);
+    let out2: unknown = 'untouched';
+    listener({ responseHeaders: { 'content-type': ['text/html'] } }, (r) => {
+      out2 = r;
+    });
+    expect(out2).toEqual({});
   });
 
   it('session 不支持 webRequest.onHeadersReceived 时不应抛错', async () => {

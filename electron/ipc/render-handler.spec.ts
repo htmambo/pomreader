@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+// S3：DNS 预解析复核在本文件一律走 stub（公网地址），不打真实网络
+vi.mock('dns/promises', () => ({
+  lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+}));
+
 /**
  * render-handler spec — 隐藏窗口抓取与 CF 过盾的并发语义（F11）
  *
@@ -70,6 +75,13 @@ vi.mock('./fetch-session', () => ({
 }));
 
 import { registerRenderHandler, cfFetchHtmlHidden } from './render-handler';
+import { setTrustedMainWindow } from './trust';
+
+/** 可信发送方（IPC 调用方守卫）：mock 事件必须带匹配的 sender + 主 frame */
+const MAIN_FRAME = { id: 'main-frame' };
+const SENDER = { id: 1, mainFrame: MAIN_FRAME } as const;
+const EVENT = { sender: SENDER, senderFrame: MAIN_FRAME };
+setTrustedMainWindow(() => ({ webContents: SENDER }) as never);
 
 function makeIpcMainMock(): {
   handle: ReturnType<typeof vi.fn>;
@@ -83,7 +95,7 @@ function makeIpcMainMock(): {
     invoke: (channel: string, ...args: unknown[]) => {
       const entry = handlers.find((h) => h.channel === channel);
       if (!entry) throw new Error(`no handler for ${channel}`);
-      return Promise.resolve(entry.handler({}, ...args));
+      return Promise.resolve(entry.handler(EVENT, ...args));
     },
   };
 }

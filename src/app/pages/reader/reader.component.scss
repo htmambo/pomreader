@@ -292,6 +292,15 @@
   word-break: break-word;
   margin-bottom: var(--reader-paragraph-spacing, 0);
 }
+/* P2 滚动模式渲染 containment：整章按行渲染，长章（数千行）的布局/绘制成本与行数成正比。
+   content-visibility:auto 让视口外的行跳过布局与绘制；contain-intrinsic-size 提供占位高度，
+   避免滚动条在懒布局时跳动（auto 记住上次实际高度）。
+   ⚠️ 选择器用 :not(.paged-content) 显式排除翻页模式 —— 翻页靠 content.scrollWidth 测量分页，
+   containment 会让测量失真，绝不能施加到 .paged-content。 */
+.reader-page .read-content:not(.paged-content) .line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.8em;
+}
 
 /* ---------- 翻页模式（章内分页，CSS 多列：每列一页） ---------- */
 /* 纵向预算：header 60+16 / text-wrap margin 24 / chapter-control 70+24 / 页底 padding 40 */

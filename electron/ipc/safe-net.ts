@@ -15,7 +15,7 @@
 import { net, session as electronSession } from 'electron';
 import { URL } from 'url';
 import { decodeBuffer, EncodingMode } from './encoding';
-import { isPrivateHost } from './net-guard';
+import { isPrivateHost, assertPublicHostResolution } from './net-guard';
 import { getFetchSession, browserHeaders } from './fetch-session';
 
 /** HTTP 代理配置（DM-13 schema，v1 落地） */
@@ -145,6 +145,20 @@ async function followRedirect(
   }
   if (isPrivateHost(u.hostname)) {
     return Promise.reject(new Error('invalid-url'));
+  }
+
+  // S3：DNS 预解析私网复核（缩小 DNS rebinding 窗口；hostname 是字面量 IP 时上面已拦）。
+  // 走代理时跳过：hostname 由**代理**解析，本机预解析得到的是无关地址（甚至本机根本解析不了）。
+  const useProxy =
+    !!options.proxy?.enabled &&
+    !!options.proxy.url &&
+    !shouldBypassProxy(rawUrl, options.proxy.bypass);
+  if (!useProxy) {
+    try {
+      await assertPublicHostResolution(u.hostname);
+    } catch (e) {
+      return Promise.reject(e);
+    }
   }
 
   const maxBytes = options.maxBytes ?? DEFAULT_MAX;

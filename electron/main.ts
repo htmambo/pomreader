@@ -4,6 +4,7 @@ import * as path from 'path';
 import { pathToFileURL, URL } from 'url';
 import { isPrivateHost } from './ipc/net-guard';
 import { registerFetchHandler } from './ipc/fetch-handler';
+import { setTrustedMainWindow } from './ipc/trust';
 import {
   applyUaEverywhere,
   FETCH_PARTITION,
@@ -102,6 +103,11 @@ app.on('web-contents-created', (_e, wc) => {
     // 不拦私网地址 —— 万能搜索是用户自用的浏览器，地址栏输入 localhost 属正常用法，
     // 且该路径走已存在 webview 的 loadURL，不经本事件。
     if (!/^https?:\/\//i.test(params['src'] ?? '')) event.preventDefault();
+    // partition 白名单：只有 persist:fetch（万能搜索在用）或未指定时才允许挂载。
+    // 否则页面可借 <webview partition="persist:other"> 创建**未经权限收口**的 session，
+    // 把 web 内容装进一个没有 setPermissionRequestHandler 的上下文里。
+    const partition = params['partition'];
+    if (partition && partition !== FETCH_PARTITION) event.preventDefault();
   });
 });
 
@@ -122,6 +128,10 @@ function createWindow(userData: string): void {
       // 安全隔离（比原 vendor 的 false 更安全，新写无旧 bundle 包袱）
       contextIsolation: true,
       nodeIntegration: false,
+      // 显式声明 sandbox：Electron 20+ 在 nodeIntegration:false 时已默认沙箱，
+      // 这里钉死以防未来改动 nodeIntegration / 升级时默认值漂移。
+      // preload 只 import electron 的 contextBridge/ipcRenderer，沙箱内可用。
+      sandbox: true,
       preload: path.join(__dirname, 'preload.js'),
     },
   });
@@ -183,6 +193,10 @@ function createWindow(userData: string): void {
 app.whenReady().then(() => {
   const userData = app.getPath('userData');
 
+  // IPC 调用方守卫的单一真相源：登记主窗口 getter（动态取 webContents）。
+  // 必须早于任何 handler 注册；未登记时守卫 fail-closed（拒绝全部调用），不会静默失效。
+  setTrustedMainWindow(() => mainWindow);
+
   // 权限收口：应用内的远程内容（万能搜索 webview / CF 过盾窗口 / 隐藏渲染窗口）
   // 默认不允许摄像头、麦克风、地理位置、通知、剪贴板读取等能力；
   // 仅放行复制到剪贴板与全屏播放这两个明确用到的能力。
@@ -195,6 +209,11 @@ app.whenReady().then(() => {
   };
   lockDownPermissions(session.defaultSession);
   lockDownPermissions(session.fromPartition(FETCH_PARTITION));
+  // 覆盖**动态创建**的 session（persist:<partition> 首次 fromPartition 时触发）：
+  // 只锁 defaultSession 与 persist:fetch 会漏掉之后新建的任何 partition。
+  app.on('session-created', (sess) => {
+    lockDownPermissions(sess);
+  });
 
   // pom-local://<encodeURIComponent(绝对路径)> —— 本地文件读取，仅限 userData 目录内
   // （防止 webview 内远程页面借该 scheme 读任意本地文件）。

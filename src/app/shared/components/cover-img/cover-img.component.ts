@@ -1,11 +1,13 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   Input,
   signal,
   computed,
   inject,
   type OnChanges,
+  type OnDestroy,
 } from '@angular/core';
 
 import { CoverService } from '../../../core/cover/cover.service';
@@ -94,13 +96,28 @@ declare global {
     `,
   ],
 })
-export class CoverImgComponent implements OnChanges {
+export class CoverImgComponent implements OnChanges, OnDestroy {
   @Input() src: string | undefined | null = '';
   @Input() title = '';
   @Input() fallbackColor = '#177ddc';
   @Input() aspectRatio = '3 / 4';
 
   private readonly cover = inject(CoverService);
+  private readonly host = inject(ElementRef<HTMLElement>);
+
+  /**
+   * P1 视口驱动解析：书架一次渲染全部卡片，远程封面逐个 `CoverService.resolve()`
+   * （IPC 下载 + 磁盘缓存）会在首屏瞬间打满并发闸门。改为进入视口（含 200px 预取余量）
+   * 才解析；未进入视口的卡片停留在 skeleton，不发起任何远程请求。
+   * 本地封面（data: / file:// / local://）不走 IPC，保持立即解析。
+   */
+  private observer: IntersectionObserver | null = null;
+  /** 已进入过视口（或环境无 IntersectionObserver → 直接视为可见） */
+  private inViewport = false;
+  /** 有等待视口的远程解析任务 */
+  private deferred = false;
+  /** 解析代币：src 每次变化 +1，过期请求的回写一律丢弃（外部审查 R2） */
+  private resolveSeq = 0;
 
   /** 异步解析后的最终 src（local:// / file:// → pom-local:// 或 http(s) → localRef） */
   resolvedSrc = signal<string | null>(null);
@@ -122,7 +139,62 @@ export class CoverImgComponent implements OnChanges {
     // src 变化时重置并重新解析
     this.failed.set(false);
     this.resolvedSrc.set(null);
+    this.deferred = false;
+    this.loading.set(false);
+    this.resolveSeq++; // 使上一次尚未完成的解析失效
+    if (this.needsRemoteResolve()) {
+      if (this.inViewport) {
+        void this.resolveIfNeeded();
+      } else {
+        // 视口外：停在 skeleton（不给 <img> 远程 URL，避免绕过缓存直连），等 IO 回调
+        this.loading.set(true);
+        this.deferred = true;
+        this.ensureObserver();
+      }
+      return;
+    }
     void this.resolveIfNeeded();
+  }
+
+  ngOnDestroy(): void {
+    this.observer?.disconnect();
+    this.observer = null;
+  }
+
+  /** 是否走「远程封面 IPC 解析」这条重路径（与 resolveIfNeeded 的分支口径一致） */
+  private needsRemoteResolve(): boolean {
+    const src = (this.src ?? '').trim();
+    if (!src.startsWith('http://') && !src.startsWith('https://')) return false;
+    return !src.startsWith('http://localhost') && !src.startsWith('https://localhost');
+  }
+
+  /** 建立一次性 IntersectionObserver：进入视口即断开并触发被推迟的解析 */
+  private ensureObserver(): void {
+    if (this.inViewport || this.observer) return;
+    if (typeof IntersectionObserver !== 'function') {
+      // 无 IO 的环境（老 WebView / 部分测试环境）→ 退化为立即解析
+      this.inViewport = true;
+      if (this.deferred) {
+        this.deferred = false;
+        void this.resolveIfNeeded();
+      }
+      return;
+    }
+    this.observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        this.inViewport = true;
+        this.observer?.disconnect();
+        this.observer = null;
+        if (this.deferred) {
+          this.deferred = false;
+          // signal 写入即触发 zoneless 变更检测，无需 NgZone.run
+          void this.resolveIfNeeded();
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    this.observer.observe(this.host.nativeElement);
   }
 
   private async resolveIfNeeded(): Promise<void> {
@@ -157,9 +229,12 @@ export class CoverImgComponent implements OnChanges {
 
     // http(s):// → CoverService（IPC 下载 + 缓存 + fallback）
     if (src.startsWith('http://') || src.startsWith('https://')) {
+      const seq = this.resolveSeq;
       this.loading.set(true);
       try {
         const localRef = await this.cover.resolve(src);
+        // src 在等待期间已被换掉 → 旧结果不得回写（否则旧封面覆盖新封面）
+        if (seq !== this.resolveSeq) return;
         if (localRef.startsWith('data:')) {
           // IPC 不可用或失败 → fallback 已是 data:，不再加载 <img>
           this.failed.set(true);
@@ -168,9 +243,9 @@ export class CoverImgComponent implements OnChanges {
           this.applyLocalRef(localRef);
         }
       } catch {
-        this.failed.set(true);
+        if (seq === this.resolveSeq) this.failed.set(true);
       } finally {
-        this.loading.set(false);
+        if (seq === this.resolveSeq) this.loading.set(false);
       }
       return;
     }

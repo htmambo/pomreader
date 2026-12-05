@@ -141,7 +141,6 @@ export interface PouchBackend {
   bulkDocs<Content extends object>(
     docs: PouchDB.Core.PutDocument<Content>[],
   ): Promise<Array<PouchDB.Core.Response | PouchDB.Core.Error>>;
-  destroy(): Promise<void>;
 }
 
 /** preload 暴露的 DB 桥（electron/preload.ts dbRequest） */
@@ -195,10 +194,6 @@ class IpcPouchBackend implements PouchBackend {
     docs: PouchDB.Core.PutDocument<Content>[],
   ): Promise<Array<PouchDB.Core.Response | PouchDB.Core.Error>> {
     return this.call('bulkDocs', [docs]);
-  }
-
-  async destroy(): Promise<void> {
-    await this.call('destroy', []);
   }
 }
 
@@ -267,13 +262,6 @@ export class BrowserPouchBackend implements PouchBackend {
       docs as unknown as PouchDB.Core.PutDocument<BookDoc | ChapterDoc>[],
     );
     return res as Array<PouchDB.Core.Response | PouchDB.Core.Error>;
-  }
-
-  async destroy(): Promise<void> {
-    const db = await this.db();
-    await db.destroy();
-    // 销毁后的实例不可再用：清空缓存，下次调用重新打开一个同名空库
-    this.instance = null;
   }
 }
 
@@ -677,7 +665,29 @@ export class DbService {
     // 显式联合类型：替代双重 as unknown as 断言（与 migrateLegacyChapterIds 同模式）
     type BatchItem = ChapterDoc | ChapterBodyDoc | RemoveDoc;
     const batch: BatchItem[] = [...newDocs, ...bodyDocs, ...orphans];
-    const res = await this.db.bulkDocs(batch as unknown as PouchDB.Core.PutDocument<ChapterDoc>[]);
+
+    // P3 保序分批：整本书正文一次 bulkDocs 可能数十 MB，单条 IPC 的序列化 / 传输 / 隐藏窗口
+    // 处理都可能顶到 5 分钟超时。按**原始拼接顺序**（newDocs → bodyDocs → orphans）每 500 条
+    // 切一批，**不按类别重分组**；每批独立 IPC（各自超时），结果按全局顺序 push 合并。
+    // 合并后的数组与改造前的单次结果在索引上完全等价，因此下方沿用同一份分类逻辑：
+    // orphan 段仍按全局起点 `newDocs.length + bodyDocs.length` 切片，create/delete 语义不串。
+    // 明确决策：某批出现 fatal **不中止**后续批次（贴近 bulkDocs 逐文档语义），循环结束后统一抛出；
+    // IPC 层面的拒绝（传输失败/超时）仍会中断循环 —— 那是通道故障，不是文档级失败。
+    const CHUNK_SIZE = 500;
+    const res: Array<PouchDB.Core.Response | PouchDB.Core.Error> = [];
+    for (let start = 0; start < batch.length; start += CHUNK_SIZE) {
+      const chunk = batch.slice(start, start + CHUNK_SIZE);
+      const chunkRes = await this.db.bulkDocs(
+        chunk as unknown as PouchDB.Core.PutDocument<ChapterDoc>[],
+      );
+      res.push(...chunkRes);
+      const chunkClassified = classifyBulkResults(chunkRes);
+      if (chunkClassified.fatal.length > 0) {
+        console.warn(
+          `[chapterPutMany] chunk@${start} fatal ${chunkClassified.fatal.length}/${chunkClassified.total}; continuing remaining chunks`,
+        );
+      }
+    }
     // 错误语义：
     // - 创建 409 = 文档已存在 = 幂等成功（首次导入场景适用）
     // - 删除 409 = _rev 过期 = 实际未删除；仅记录警告，下次 chapterPutMany 会自然清理
@@ -923,11 +933,6 @@ export class DbService {
    */
   async seedIfEmpty(): Promise<{ seeded: false; bookCount: 0 }> {
     return { seeded: false, bookCount: 0 };
-  }
-
-  /** 清空整个数据库（仅用于调试 / 重置） */
-  async destroy(): Promise<void> {
-    await this.db.destroy();
   }
 
   // ============ 私有工具 ============

@@ -11,6 +11,8 @@
 import { BrowserWindow, IpcMain } from 'electron';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
+import { DbRequestArgsSchema, safeHandleWithMeta } from '../ipc/schema';
+import { TRUSTED_SENDER_OPTION } from '../ipc/trust';
 
 /** bulkDocs 可能携带整本书正文（数十 MB 序列化），超时给足余量 */
 const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
@@ -92,17 +94,27 @@ export function registerDbHandler(ipcMain: IpcMain): void {
     );
   });
 
-  ipcMain.handle('pom:db-request', async (_event, op: string, args: unknown[]) => {
-    if (!dbWindow) createDbWindow();
-    await readyPromise;
-    const id = ++seq;
-    return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`db request timeout: ${op}`));
-      }, REQUEST_TIMEOUT_MS);
-      pending.set(id, { resolve, reject, timer });
-      dbWindow?.webContents.send('pom:db-exec', { id, op, args });
-    });
-  });
+  // 入参走 valibot（op 钉死 4 个方法 + 数组规模上限）+ 可信发送方守卫：
+  // 只有主窗口 webContents 能驱动书库（隐藏 DB 窗口自身是 nodeIntegration 窗口，
+  // 绝不能让它成为「任意 op + 任意 args」的入口）。
+  safeHandleWithMeta(
+    ipcMain,
+    'pom:db-request',
+    'DbRequestArgs',
+    DbRequestArgsSchema,
+    async (_event, [op, args]) => {
+      if (!dbWindow) createDbWindow();
+      await readyPromise;
+      const id = ++seq;
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`db request timeout: ${op}`));
+        }, REQUEST_TIMEOUT_MS);
+        pending.set(id, { resolve, reject, timer });
+        dbWindow?.webContents.send('pom:db-exec', { id, op, args });
+      });
+    },
+    TRUSTED_SENDER_OPTION,
+  );
 }
