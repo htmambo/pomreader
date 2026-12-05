@@ -23,7 +23,8 @@
   - 外部审查：里程碑 A 3 轮 APPROVED、B 3 轮 APPROVED（两次抓获 S4 豁免的真实指数级回溯漏洞）、C/D/E 2 轮 APPROVED、最终验证审查 APPROVED；需求轮第 3 轮因 MCP 断连未完成，已如实记录
   - 验证期抓获自身严重缺陷：S1 `DbRequestArgsSchema` 把 `[op, args]` 的 args 数组误当首参 → 所有 allDocs 被误拒（数组自带 `Array.prototype.keys` 函数）、50k 上限失效；**由真进程冒烟抓获**并修复，补 4 组单元测试
   - 未获 commit 授权：全部改动保留在工作区；回滚快照 `tmp/milestone-*.patch`（累计 diff）
-  - 用户侧验收：真实 dist 启动冒烟（新 fuse）、Windows 路径/大小写、真机 zip 导入、P1–P4 性能前后测量（本次仅单元级正确性）
+  - 打包态验证（2026-12-05 追加）：`electron-builder --dir` 产物 fuse 读回三项均 disabled；直接启动打包产物跑 `test:ipc` 同组断言 **27/27 通过**；Python zipfile 真实 zip（deflate/stored）复核有界解压正确
+  - 用户侧验收（仍待做）：Windows 路径/大小写、UI 层 zip 自动导入端到端、P1–P4 性能前后测量（本次仅单元级正确性）
 
 ### 2026-11
 

@@ -131,7 +131,7 @@
 - 已知代价：打包后无法用 `--inspect` attach（dev 环境不受影响）。
 
 ### 4.5 里程碑 E — 性能
-- 实施记录（**与计划不同的实现**）：未新增 devDependency、未写 afterPack 钩子 —— electron-builder 26 原生支持 `build.electronFuses`（configuration.d.ts:260），直接在 package.json 配置 `runAsNode:false / enableNodeCliInspectArguments:false / enableNodeOptionsEnvironmentVariable:false`，零新依赖、零新脚本。已核实 `electron/` 无 child_process / process.fork / utilityProcess（runAsNode=false 的唯一功能代价不存在）。验证：在 `node_modules/electron/dist/electron` 的**副本**上用 @electron/fuses 翻转并读回 —— 仅 3 个目标字节变化（49→48），其余 fuse 与版本不变。**未验证**：真实 dist 产物启动冒烟（用户侧验收）。
+- 实施记录（**与计划不同的实现**）：未新增 devDependency、未写 afterPack 钩子 —— electron-builder 26 原生支持 `build.electronFuses`（configuration.d.ts:260），直接在 package.json 配置 `runAsNode:false / enableNodeCliInspectArguments:false / enableNodeOptionsEnvironmentVariable:false`，零新依赖、零新脚本。已核实 `electron/` 无 child_process / process.fork / utilityProcess（runAsNode=false 的唯一功能代价不存在）。验证：在 `node_modules/electron/dist/electron` 的**副本**上用 @electron/fuses 翻转并读回 —— 仅 3 个目标字节变化（49→48），其余 fuse 与版本不变。**已验证（2026-12-05 追加）**：真实打包产物启动 + IPC 冒烟 27/27，详见 §12。
 
 **P1 封面视口驱动解析**（状态：✅ 2026-12-05）
 
@@ -242,7 +242,13 @@ A（S1 → S6 → S8 → S7）→ B（S2 → S5 → S11 → S3 → S4）→ C（
 
 ## 12. 用户侧验收步骤（本次环境无法覆盖，发布前请执行）
 
-1. `npm run dist`（或 `dist:linux:*`）打出真实产物并启动一次：验证新 fuse 不影响启动与书库读写。
+> 2026-12-05 22:10 更新：第 1 项已完成（见下方「打包态验证」）；剩余为 Windows 与性能测量。
+>
+> **打包态验证（已执行）**：`npx electron-builder --dir --linux` 成功（日志含 `executing @electron/fuses electronPath=release/linux-unpacked/pomreader`）；`getCurrentFuseWire` 读回产物 `release/linux-unpacked/pomreader` 的 fuse wire `{"0":48,"1":48,"2":48,"3":48,"4":48,"5":48,"6":48,"7":49,"8":49}`，三个目标 fuse（0=RunAsNode / 2=NodeOptions / 3=NodeCliInspect）均为 48=disabled，其余不变；随后用 `IPC_SMOKE_PACKAGED_BIN=release/linux-unpacked/pomreader node scripts/e2e-booksource-ipc.cjs` 直接启动**打包产物**跑同一组断言 —— **27/27 通过**（含 db 四 op 正向、destroy 被拒、50k 上限、两目录白名单、符号链接、本地 URL 拒绝）。即新 fuse 下真实启动与书库读写正常。
+>
+> **真实 zip 复核（已执行）**：用 Python `zipfile`（与单测的 adm-zip 不同编码器）生成 deflate 与 stored 两种真实压缩包，驱动编译产物 `dist-electron/ipc/zip-entry.js`：deflate 34000 字节正确解码、stored 200 字节正确解码、小上限在 deflate 上正确拦截。未做 UI 层的「下载 zip → 自动导入书架」端到端。
+
+1. ~~打出真实产物并启动一次~~（已完成，见上）。
 2. 需要更强打包防护时，再评估启用 asar 完整性两个 fuse（`enableEmbeddedAsarIntegrityValidation` / `onlyLoadAppFromAsar`），本次未启用。
 3. Windows 机器上过一遍书源读写与书架封面（realpath 大小写行为本次只能在 Linux 验证）。
 4. 真机导入一个 .zip 书（含大文本）确认有界解压的正常路径不受影响。
