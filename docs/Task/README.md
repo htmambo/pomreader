@@ -24,7 +24,8 @@
   - 验证期抓获自身严重缺陷：S1 `DbRequestArgsSchema` 把 `[op, args]` 的 args 数组误当首参 → 所有 allDocs 被误拒（数组自带 `Array.prototype.keys` 函数）、50k 上限失效；**由真进程冒烟抓获**并修复，补 4 组单元测试
   - 未获 commit 授权：全部改动保留在工作区；回滚快照 `tmp/milestone-*.patch`（累计 diff）
   - 打包态验证（2026-12-05 追加）：`electron-builder --dir` 产物 fuse 读回三项均 disabled；直接启动打包产物跑 `test:ipc` 同组断言 **27/27 通过**；Python zipfile 真实 zip（deflate/stored）复核有界解压正确
-  - 用户侧验收（仍待做）：Windows 路径/大小写、UI 层 zip 自动导入端到端、P1–P4 性能前后测量（本次仅单元级正确性）
+  - 人工验收（2026-12-05）：P1–P4 **通过**（《藏海花》单章长文 / 《赘婿》多章；未记录量化数据）；提交 `30946b7`（整改主体 + v1.1.0）、`d056fab`（打包态验证），均已推送
+  - 仅剩两项已知遗留（用户确认无环境/用例，不阻塞交付）：Windows 实机回归、UI 层 zip 自动导入端到端
 
 ### 2026-11
 
